@@ -40,8 +40,22 @@ if (-not (Test-Path $nodeModules)) {
 
 Write-Host "[OK] Dependencies verified.`n" -ForegroundColor Green
 
+# Ensure local Ollama is started
+$ollamaProc = Get-Process ollama* -ErrorAction SilentlyContinue
+if (-not $ollamaProc) {
+    $ollamaBin = Get-Command ollama -ErrorAction SilentlyContinue
+    if (-not $ollamaBin) {
+        $localOllama = "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe"
+        if (Test-Path $localOllama) { $ollamaBin = $localOllama }
+    }
+    if ($ollamaBin) {
+        Write-Host "Starting local Ollama service..." -ForegroundColor Yellow
+        Start-Process -FilePath $ollamaBin -ArgumentList "serve" -WindowStyle Hidden
+    }
+}
+
 Write-Host "Launching MediGraph Backend (Port 8000)..." -ForegroundColor Cyan
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PSScriptRoot\apps\api'; .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000"
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$env:OLLAMA_HOST='http://127.0.0.1:11434'; cd '$PSScriptRoot\apps\api'; .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000"
 
 Write-Host "Launching MediGraph Frontend (Port 3000)..." -ForegroundColor Cyan
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd '$PSScriptRoot\apps\web'; npm run dev"

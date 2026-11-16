@@ -15,6 +15,10 @@ elif db_url.startswith("postgresql://") and not db_url.startswith("postgresql+")
 sqlite_path = Path(__file__).resolve().parents[2] / "medigraph.db"
 sqlite_url = f"sqlite:///{sqlite_path.as_posix()}"
 
+# If sqlite URL is relative or default, anchor it to the canonical sqlite_path
+if db_url.startswith("sqlite") and (":/" not in db_url[9:] or "medigraph.db" in db_url):
+    db_url = sqlite_url
+
 try:
     connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
     test_engine = create_engine(db_url, future=True, connect_args=connect_args)

@@ -19,13 +19,15 @@ export default function Header() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  // Hide header on patient-facing pages and login.
-  // Intake flow has its own step indicator + back link.
-  if (pathname === "/login") return null;
-  if (pathname === "/intake") return null;
-  if (pathname.startsWith("/intake/")) return null;
-  if (pathname === "/patient") return null;
-  if (pathname.startsWith("/patient/")) return null;
+  // Do not overlay global navbar on dedicated dashboards which have their own headers
+  if (
+    pathname === "/login" ||
+    pathname?.startsWith("/clinician") ||
+    pathname?.startsWith("/patient") ||
+    pathname?.startsWith("/clinic")
+  ) {
+    return null;
+  }
 
   return (
     <header
@@ -75,17 +77,51 @@ export default function Header() {
           </div>
         </Link>
 
-        {/* Center nav (desktop) */}
+        {/* Center nav (role-specific: strictly segregated) */}
         <nav className="hidden md:flex items-center gap-1 text-sm">
-          <HeaderLink href="/intake"     pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
-            Intake
-          </HeaderLink>
-          <HeaderLink href="/patient"    pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
-            Patient Portal
-          </HeaderLink>
-          <HeaderLink href="/clinician"  pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
-            Clinician
-          </HeaderLink>
+          {/* Patient: Only Patient Portal */}
+          {user?.role === "patient" && (
+            <HeaderLink
+              href={user.patient_id ? `/patient/${user.patient_id}` : "/patient"}
+              pathname={pathname}
+              scrolled={scrolled}
+              isLanding={isLanding}
+            >
+              👤 My Health Portal
+            </HeaderLink>
+          )}
+
+          {/* Clinician: Only Doctor Cockpit */}
+          {user?.role === "clinician" && (
+            <HeaderLink href="/clinician" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
+              🩺 Doctor Cockpit
+            </HeaderLink>
+          )}
+
+          {/* Admin: Only Clinic Hub & Users */}
+          {user?.role === "admin" && (
+            <>
+              <HeaderLink href="/clinic" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
+                🏥 Clinic Hub
+              </HeaderLink>
+              <HeaderLink href="/admin/users" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
+                ⚙️ User Admin
+              </HeaderLink>
+            </>
+          )}
+
+          {/* Not signed in */}
+          {!user && (
+            <>
+              <HeaderLink href="/login" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
+                🔐 Sign In
+              </HeaderLink>
+              <HeaderLink href="/intake" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
+                📝 Patient Intake
+              </HeaderLink>
+            </>
+          )}
+
           {isLanding && (
             <>
               <a
@@ -111,11 +147,6 @@ export default function Header() {
                 Pipeline
               </a>
             </>
-          )}
-          {user?.role === "admin" && (
-            <HeaderLink href="/admin/users" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
-              Admin
-            </HeaderLink>
           )}
         </nav>
 

@@ -3,7 +3,7 @@ import logging
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -280,11 +280,67 @@ def delete_document(document_id: str, actor: str = "clinician",
     }
 
 
+def _generate_summary_background(patient_id: str, actor: str):
+    from app.db.session import SessionLocal
+    from app.services.clinical_summary_generator import generate_narrative
+    from app.models.summary_draft import SummaryDraft
+    from app.services import audit
+    import uuid as _uuid
+    import json as _json
+
+    db = SessionLocal()
+    try:
+        result = generate_narrative(patient_id, db)
+        prev = (
+            db.query(SummaryDraft)
+            .filter_by(patient_id=patient_id)
+            .order_by(SummaryDraft.version.desc())
+            .first()
+        )
+        next_ver = (prev.version + 1) if prev else 1
+
+        section = [{
+            "key": "narrative",
+            "title": "Clinical Note (AI-generated)",
+            "items": [{
+                "event_id": "narrative",
+                "text": result["narrative"],
+                "confidence": 1.0,
+                "source": "ai",
+                "needs_review": False,
+                "verification_status": "pending",
+                "warnings": [],
+            }],
+        }]
+
+        draft = SummaryDraft(
+            id=str(_uuid.uuid4()),
+            patient_id=patient_id,
+            version=next_ver,
+            sections_json=_json.dumps(section, ensure_ascii=False),
+            notes=f"AI-generated narrative via {result.get('model','?')} (auto)",
+            actor=actor,
+            status="ai_generated",
+        )
+        db.add(draft)
+        db.commit()
+        audit.record(
+            db, action="document.process_summary", actor=actor, patient_id=patient_id,
+            resource_type="SummaryDraft", resource_id=draft.id,
+            details={"version": next_ver, "model": result.get("model")},
+        )
+    except Exception as e:
+        log.warning("background auto-summary failed: %s", e)
+    finally:
+        db.close()
+
+
 @router.post("/{document_id}/process")
 def process_document(document_id: str, actor: str = "system",
+                     background_tasks: BackgroundTasks = None,
                      db: Session = Depends(get_db)):
     """Full pipeline for one document:
-       verify (AI) -> extract facts -> rebuild timeline -> generate AI clinical summary.
+       verify (AI) -> extract facts -> rebuild timeline -> generate AI clinical summary (in background).
     Idempotent: safe to call again.
     """
     import json as _json
@@ -293,8 +349,6 @@ def process_document(document_id: str, actor: str = "system",
     from app.services.entity_extractor import extract_all
     from app.services.timeline_builder import build_timeline
     from app.services.ocr_verifier import verify_ocr
-    from app.services.clinical_summary_generator import generate_narrative
-    from app.models.summary_draft import SummaryDraft
     from app.services import audit
     import uuid as _uuid
 
@@ -365,47 +419,24 @@ def process_document(document_id: str, actor: str = "system",
         log.exception("timeline rebuild failed")
         steps["timeline"] = f"error: {e}"
 
-    # 4. Generate AI clinical summary
-    try:
-        result = generate_narrative(d.patient_id, db)
-        # Save as a summary draft
-        prev = (
-            db.query(SummaryDraft)
-            .filter_by(patient_id=d.patient_id)
-            .order_by(SummaryDraft.version.desc())
-            .first()
-        )
-        next_ver = (prev.version + 1) if prev else 1
+    # 4. Generate AI clinical summary in background so document upload/process is fast & doesn't time out
+    if background_tasks is not None:
+        background_tasks.add_task(_generate_summary_background, d.patient_id, actor)
+        steps["summary"] = "scheduled_in_background"
+    else:
+        steps["summary"] = "deferred"
 
-        section = [{
-            "key": "narrative",
-            "title": "Clinical Note (AI-generated)",
-            "items": [{
-                "event_id": "narrative",
-                "text": result["narrative"],
-                "confidence": 1.0,
-                "source": "ai",
-                "needs_review": False,
-                "verification_status": "pending",
-                "warnings": [],
-            }],
-        }]
+    audit.record(
+        db, action="document.process", actor=actor, patient_id=d.patient_id,
+        resource_type="Document", resource_id=document_id,
+        details=steps,
+    )
 
-        draft = SummaryDraft(
-            id=str(_uuid.uuid4()),
-            patient_id=d.patient_id,
-            version=next_ver,
-            sections_json=_json.dumps(section, ensure_ascii=False),
-            notes=f"AI-generated narrative via {result.get('model','?')} (auto)",
-            actor=actor,
-            status="ai_generated",
-        )
-        db.add(draft)
-        db.commit()
-        steps["summary"] = f"draft v{next_ver} via {result.get('model')}"
-    except Exception as e:
-        log.exception("auto-summary failed")
-        steps["summary"] = f"error: {e}"
+    return {
+        "document_id": document_id,
+        "patient_id": d.patient_id,
+        "steps": steps,
+    }
 
     audit.record(
         db, action="document.process", actor=actor, patient_id=d.patient_id,

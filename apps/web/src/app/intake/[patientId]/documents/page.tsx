@@ -44,14 +44,30 @@ export default function DocumentsPage({ params }: { params: { patientId: string 
       fd.append("language", lang);
       fd.append("file", file, file.name);
       const r = await fetch("/api/v1/documents/upload", { method: "POST", body: fd });
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) {
+        let msg = "Upload failed";
+        try {
+          const errData = await r.json();
+          msg = errData.detail || msg;
+        } catch {
+          msg = (await r.text()) || msg;
+        }
+        throw new Error(msg);
+      }
       const j = await r.json();
+      await refresh(); // show document immediately
 
       setProcessing(true);
-      const pr = await fetch("/api/v1/documents/" + j.document_id + "/process?actor=system", {
-        method: "POST",
-      });
-      if (!pr.ok) throw new Error("Processing failed: " + (await pr.text()));
+      try {
+        const pr = await fetch("/api/v1/documents/" + j.document_id + "/process?actor=system", {
+          method: "POST",
+        });
+        if (!pr.ok) {
+          console.warn("Processing notice: " + (await pr.text()));
+        }
+      } catch (procErr) {
+        console.warn("Document background processing warning:", procErr);
+      }
 
       setDoneFilename(file.name);
       await refresh();

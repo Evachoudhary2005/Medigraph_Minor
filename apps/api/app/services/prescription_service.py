@@ -109,57 +109,62 @@ def extract_patient_prescription_data(db, patient_id: str) -> dict:
             if e.value and e.value.lower() not in ("no", "none", "denies", "nil"):
                 allergies.append(f"{e.label}: {e.value}")
 
-    # Medications
+    # Medications: prioritize doctor prescriptions, then latest events
     medications = []
     seen_meds = set()
-    for e in events:
-        if e.kind == "medication":
-            norm = {}
-            if e.normalized_json:
-                import json
-                try:
-                    norm = json.loads(e.normalized_json)
-                except Exception:
-                    pass
+    med_events = [e for e in events if e.kind == "medication"]
+    med_events.sort(key=lambda x: (1 if x.source == "doctor_prescription" else 0, x.created_at or datetime.min), reverse=True)
 
-            name = norm.get("brand_name") or e.label or e.value
-            key = name.lower()
-            if key in seen_meds:
-                continue
-            seen_meds.add(key)
+    for e in med_events:
+        norm = {}
+        if e.normalized_json:
+            import json
+            try:
+                norm = json.loads(e.normalized_json)
+            except Exception:
+                pass
 
-            dose = norm.get("strength") or norm.get("dosage") or "1 tab"
-            freq = norm.get("frequency") or "Once daily"
-            generic = norm.get("generic_name") or norm.get("inn") or ""
-            route = norm.get("route") or "Oral"
+        name = norm.get("brand_name") or e.label or e.value
+        key = name.lower().strip()
+        if key in seen_meds:
+            continue
+        seen_meds.add(key)
 
-            # Hindi/English timings & meal instructions
-            instructions_en = "After meals"
-            instructions_hi = "भोजन के बाद"
-            timing = "Morning (सुबह)"
+        dose = norm.get("dose") or norm.get("strength") or norm.get("dosage") or "1 tab"
+        freq = norm.get("frequency") or "Once daily"
+        generic = norm.get("generic_name") or norm.get("generic") or norm.get("inn") or name
+        route = norm.get("route") or "Oral"
+        duration = norm.get("duration") or "5 days"
 
-            f_lower = freq.lower()
-            if "twice" in f_lower or "bid" in f_lower or "2" in f_lower:
+        # Hindi/English timings & meal instructions
+        instructions_en = norm.get("instructions_en") or norm.get("instructions") or "After meals with water"
+        instructions_hi = norm.get("instructions_hi") or "भोजन के बाद पानी के साथ लें"
+        timing = norm.get("timing") or "Morning (सुबह)"
+
+        f_lower = freq.lower()
+        if not norm.get("timing"):
+            if "twice" in f_lower or "bid" in f_lower or "bd" in f_lower or "2" in f_lower:
                 timing = "Morning & Evening (सुबह और शाम)"
-            elif "thrice" in f_lower or "tid" in f_lower or "3" in f_lower:
+            elif "thrice" in f_lower or "tid" in f_lower or "tds" in f_lower or "3" in f_lower:
                 timing = "Morning, Afternoon & Night (सुबह, दोपहर, रात)"
             elif "bedtime" in f_lower or "night" in f_lower or "hs" in f_lower:
                 timing = "At Bedtime (सोते समय)"
             elif "before" in (norm.get("instructions") or "").lower():
+                timing = "Before Breakfast (खाली पेट)"
                 instructions_en = "Before meals (Empty stomach)"
                 instructions_hi = "भोजन से पहले (खाली पेट)"
 
-            medications.append({
-                "name": name,
-                "generic": generic,
-                "dose": dose,
-                "route": route,
-                "frequency": freq,
-                "timing": timing,
-                "instructions_en": instructions_en,
-                "instructions_hi": instructions_hi,
-                "duration": "30 days (1 month)",
-            })
+        medications.append({
+            "name": name,
+            "generic": generic,
+            "dose": dose,
+            "route": route,
+            "frequency": freq,
+            "timing": timing,
+            "instructions_en": instructions_en,
+            "instructions_hi": instructions_hi,
+            "duration": duration,
+        })
 
     # Default common prescriptions if none recorded in synthetic timeline
     if not medications:

@@ -13,9 +13,20 @@ from app.data.drugs import lookup
 
 log = logging.getLogger("medigraph.drug_resolver")
 
+try:
+    from dotenv import load_dotenv
+    for p in (
+        Path(__file__).resolve().parents[3] / ".env",
+        Path(__file__).resolve().parents[2] / ".env",
+    ):
+        if p.exists():
+            load_dotenv(p, override=True)
+except ImportError:
+    pass
+
 CACHE_PATH = Path(__file__).resolve().parents[2] / "data" / "drug_cache.json"
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "medgemma:4b")
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 
 
 def _load_cache() -> dict:

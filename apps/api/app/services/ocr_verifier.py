@@ -24,15 +24,28 @@ try:
         Path(__file__).resolve().parents[2] / ".env",
     ):
         if p.exists():
-            load_dotenv(p, override=False)
+            load_dotenv(p, override=True)
 except ImportError:
     pass
 
 log = logging.getLogger("medigraph.verifier")
 
-OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "medgemma:4b")
-OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "300"))
+OLLAMA_TIMEOUT = int(os.getenv("OLLAMA_TIMEOUT", "90"))
+
+
+def _normalize_host(host: str) -> str:
+    h = (host or "").strip().rstrip("/")
+    if not h:
+        return "http://127.0.0.1:11434"
+    if not (h.startswith("http://") or h.startswith("https://")):
+        h = "http://" + h
+    from urllib.parse import urlparse
+    p = urlparse(h)
+    if not p.port:
+        h = f"{h}:11434"
+    return h
 
 
 # ---------- Pydantic schema for structured output ----------
@@ -133,38 +146,45 @@ def _sanity(generic: str, value_mg: float) -> tuple[bool, Optional[str]]:
 
 
 def _ollama_chat(messages: list[dict], schema: Optional[dict] = None,
-                 num_predict: int = 4096) -> Optional[str]:
+                 num_predict: int = 2048) -> Optional[str]:
     """Call Ollama and return raw content string, or None on failure."""
     try:
         import ollama
     except ImportError:
         log.warning("ollama not installed")
         return None
-    try:
-        client = ollama.Client(host=OLLAMA_HOST, timeout=OLLAMA_TIMEOUT)
-        kwargs = dict(
-            model=OLLAMA_MODEL,
-            messages=messages,
-            options={"temperature": 0, "num_predict": num_predict},
-        )
-        if schema is not None:
-            kwargs["format"] = schema
-        else:
-            kwargs["format"] = "json"
-        response = client.chat(**kwargs)
-        raw = response["message"]["content"] if isinstance(response, dict) else response.message.content
-        raw = (raw or "").strip()
-        if raw.startswith("```"):
-            parts = raw.split("```")
-            if len(parts) >= 2:
-                raw = parts[1]
-                if raw.startswith("json"):
-                    raw = raw[4:]
-                raw = raw.strip()
-        return raw
-    except Exception as e:
-        log.exception("ollama call failed: %s", e)
-        return None
+
+    candidate_hosts = [_normalize_host(OLLAMA_HOST)]
+    if "127.0.0.1" not in candidate_hosts[0]:
+        candidate_hosts.append("http://127.0.0.1:11434")
+
+    for h in candidate_hosts:
+        try:
+            client = ollama.Client(host=h, timeout=OLLAMA_TIMEOUT)
+            kwargs = dict(
+                model=OLLAMA_MODEL,
+                messages=messages,
+                options={"temperature": 0, "num_predict": num_predict},
+            )
+            if schema is not None:
+                kwargs["format"] = schema
+            else:
+                kwargs["format"] = "json"
+            response = client.chat(**kwargs)
+            raw = response["message"]["content"] if isinstance(response, dict) else response.message.content
+            raw = (raw or "").strip()
+            if raw.startswith("```"):
+                parts = raw.split("```")
+                if len(parts) >= 2:
+                    raw = parts[1]
+                    if raw.startswith("json"):
+                        raw = raw[4:]
+                    raw = raw.strip()
+            return raw
+        except Exception as e:
+            log.warning("ollama host %s failed in verifier: %s", h, e)
+            continue
+    return None
 
 
 def verify_ocr(regions: list[dict], document_type: str = "other",
@@ -190,7 +210,7 @@ def verify_ocr(regions: list[dict], document_type: str = "other",
             {"role": "user", "content": user_prompt},
         ],
         schema=VerificationResult.model_json_schema(),
-        num_predict=4096,
+        num_predict=2048,
     )
     if not raw:
         return None

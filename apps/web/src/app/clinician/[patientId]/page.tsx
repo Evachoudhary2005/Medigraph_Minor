@@ -6,6 +6,8 @@ import BiomarkerTrendVisualizer, {
   BiomarkerCategory,
 } from "@/components/BiomarkerTrendVisualizer";
 import PrescriptionModal from "@/components/PrescriptionModal";
+import ClinicianHeader from "@/components/ClinicianHeader";
+import { getUser } from "@/lib/auth";
 
 type Patient = {
   id: string;
@@ -64,14 +66,76 @@ type DocumentItem = {
   verified_confidence?: number;
 };
 
+function formatClinicalSummaryItem(text: string): string | null {
+  const t = (text || "").trim();
+  if (!t) return null;
+  if (/^\d+$/.test(t)) return null;
+  if (t.startsWith("{") && t.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(t);
+      if (parsed.value !== undefined && parsed.unit) {
+        return `Duration: ${parsed.value} ${parsed.unit}`;
+      }
+      if (parsed.value !== undefined) {
+        return `Value: ${parsed.value}`;
+      }
+    } catch {
+      return null;
+    }
+  }
+  if (t.startsWith("[") && t.endsWith("]")) {
+    try {
+      const parsed = JSON.parse(t);
+      if (Array.isArray(parsed)) return parsed.join(", ");
+    } catch {
+      return null;
+    }
+  }
+  return t;
+}
+
+function formatTimelineLabel(label: string): string {
+  const l = (label || "").trim();
+  const map: Record<string, string> = {
+    q_cc_main: "Chief Complaint",
+    q_cc_duration: "Symptom Duration",
+    q_cc_severity: "Pain Severity",
+    q_hpi_onset: "Symptom Onset",
+    q_hpi_associated: "Associated Symptoms",
+    q_med_current: "Current Medications",
+    q_allergy_history: "Allergy History",
+  };
+  return map[l] || l.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatTimelineValue(value: string): string {
+  const v = (value || "").trim();
+  if (v.startsWith("{") && v.endsWith("}")) {
+    try {
+      const p = JSON.parse(v);
+      if (p.value !== undefined && p.unit) return `${p.value} ${p.unit}`;
+    } catch {}
+  }
+  if (v.startsWith("[") && v.endsWith("]")) {
+    try {
+      const p = JSON.parse(v);
+      if (Array.isArray(p)) return p.join(", ");
+    } catch {}
+  }
+  return v;
+}
+
 export default function ClinicianPatient360Page({
   params,
 }: {
-  params: { patientId: string };
+  params?: { patientId?: string };
 }) {
   const router = useRouter();
   const routeParams = useParams();
-  const resolvedPatientId = ((routeParams?.patientId as string) || params?.patientId || "").trim();
+  const initialPatientId = ((routeParams?.patientId as string) || params?.patientId || "SYN-0001").trim();
+  const [activePatientId, setActivePatientId] = useState(initialPatientId);
+  const [viewMode, setViewMode] = useState<"chart" | "directory">("chart");
+  const [directorySearch, setDirectorySearch] = useState("");
 
   const [patient, setPatient] = useState<Patient | null>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
@@ -84,19 +148,32 @@ export default function ClinicianPatient360Page({
   const [generatingAi, setGeneratingAi] = useState(false);
   const [showPrescriptionModal, setShowPrescriptionModal] = useState(false);
 
+  // RBAC Access Control Guard
   useEffect(() => {
-    if (!resolvedPatientId) return;
+    const user = getUser();
+    if (!user) {
+      router.replace("/login");
+      return;
+    }
+    if (user.role === "patient") {
+      router.replace(user.patient_id ? `/patient/${user.patient_id}` : "/patient");
+      return;
+    }
+  }, [router]);
+
+  useEffect(() => {
+    if (!activePatientId) return;
 
     (async () => {
       setLoading(true);
       setErr(null);
       try {
         const [pRes, tRes, sRes, dRes, bRes] = await Promise.all([
-          fetch(`/api/v1/patients/${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/timeline?patient_id=${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/summary/${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/documents?patient_id=${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/patients/${encodeURIComponent(resolvedPatientId)}/biomarkers`),
+          fetch(`/api/v1/patients/${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/timeline?patient_id=${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/summary/${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/documents?patient_id=${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/patients/${encodeURIComponent(activePatientId)}/biomarkers`),
         ]);
 
         if (!pRes.ok) {
@@ -110,7 +187,7 @@ export default function ClinicianPatient360Page({
           } catch {}
 
           if (pRes.status === 404) {
-            throw new Error(`Patient identifier "${resolvedPatientId}" was not found in database.`);
+            throw new Error(`Patient identifier "${activePatientId}" was not found in database.`);
           } else if (pRes.status >= 500) {
             throw new Error(`Backend API error (${pRes.status}). Verify that the FastAPI server is running on port 8000.`);
           } else {
@@ -125,6 +202,12 @@ export default function ClinicianPatient360Page({
           const bData = await bRes.json();
           setBiomarkers(bData.categories || []);
         }
+
+        // Fetch known patients list for instant dropdown switcher
+        fetch("/api/v1/patients")
+          .then((r) => (r.ok ? r.json() : []))
+          .then((list) => setKnownPatients(list.slice(0, 30)))
+          .catch(() => {});
       } catch (e: any) {
         // Attempt to load known registered patients if network or other failure
         try {
@@ -138,13 +221,13 @@ export default function ClinicianPatient360Page({
         if (isConnErr) {
           setErr("Local API server (http://127.0.0.1:8000) is unreachable. Please ensure run.bat is running in your terminal.");
         } else {
-          setErr(e?.message ?? "Failed to load patient records");
+          setErr(e?.message || String(e));
         }
       } finally {
         setLoading(false);
       }
     })();
-  }, [resolvedPatientId]);
+  }, [activePatientId]);
 
   // Extract Demographics (gender, age/dob)
   const demographics = useMemo(() => {
@@ -220,6 +303,20 @@ export default function ClinicianPatient360Page({
         };
       });
   }, [timeline]);
+
+  // Deduplicated unique documents with counts
+  const uniqueDocuments = useMemo(() => {
+    const map = new Map<string, { doc: DocumentItem; count: number }>();
+    for (const d of documents) {
+      const existing = map.get(d.filename);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(d.filename, { doc: d, count: 1 });
+      }
+    }
+    return Array.from(map.values());
+  }, [documents]);
 
   // Generate AI Summary Narrative
   async function handleGenerateAi() {
@@ -320,137 +417,80 @@ export default function ClinicianPatient360Page({
   return (
     <main className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24">
       {/* Top Breadcrumb & Patient Navigation Header */}
-      <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4">
-          <div className="flex items-center justify-between gap-4 flex-wrap">
-            <div className="flex items-center gap-3">
-              <Link
-                href="/clinician"
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="19" y1="12" x2="5" y2="12" />
-                  <polyline points="12 19 5 12 12 5" />
-                </svg>
-              </Link>
+      <ClinicianHeader
+        patientId={patient.id}
+        syntheticId={patient.synthetic_id}
+        preferredLanguage={patient.preferred_language}
+        createdAt={patient.created_at}
+        gender={demographics.gender}
+        activeTab="overview"
+        knownPatients={knownPatients}
+        documentCount={documents.length}
+        onOpenRxModal={() => setShowPrescriptionModal(true)}
+        onGenerateAi={handleGenerateAi}
+        generatingAi={generatingAi}
+        onSwitchPatient={(targetId) => {
+          setActivePatientId(targetId);
+          setViewMode("chart");
+        }}
+        onToggleDirectory={() => setViewMode(viewMode === "chart" ? "directory" : "chart")}
+        viewMode={viewMode}
+      />
+
+      {viewMode === "directory" ? (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-4">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm">
+            <div className="flex items-center justify-between gap-4 flex-wrap pb-4 border-b border-slate-100 dark:border-slate-800">
               <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                    {patient.synthetic_id}
-                  </h1>
-                  <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-semibold">
-                    {patient.preferred_language.toUpperCase()}
-                  </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200 dark:border-emerald-900">
-                    DPDP Consent Active
-                  </span>
-                </div>
-                <div className="mt-1 flex items-center gap-3 text-xs text-slate-500">
-                  <span>UUID: <code className="font-mono">{patient.id.slice(0, 8)}</code></span>
-                  <span>•</span>
-                  <span>Registered: {new Date(patient.created_at).toLocaleDateString()}</span>
-                  <span>•</span>
-                  <span>Gender: {demographics.gender}</span>
-                </div>
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">Registered Patients OPD Queue</h2>
+                <p className="text-xs text-slate-500">Select any patient below to load their clinical chart immediately</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={directorySearch}
+                  onChange={(e) => setDirectorySearch(e.target.value)}
+                  placeholder="Filter by ID (e.g. SYN-0001)..."
+                  className="px-3.5 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 w-64"
+                />
+                <button
+                  type="button"
+                  onClick={() => setViewMode("chart")}
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors"
+                >
+                  Return to Active Chart
+                </button>
               </div>
             </div>
-
-            {/* Quick Actions */}
-            <div className="flex items-center gap-2 flex-wrap">
-              <Link
-                href={`/patient/${patient.id}`}
-                target="_blank"
-                className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shadow-sm transition-all"
-              >
-                <svg className="w-3.5 h-3.5 text-blue-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                  <polyline points="15 3 21 3 21 9" />
-                  <line x1="10" y1="14" x2="21" y2="3" />
-                </svg>
-                Open Patient Portal View
-              </Link>
-
-              <a
-                href={`/api/v1/summary/${patient.id}/pdf`}
-                download
-                className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 shadow-sm transition-all"
-              >
-                <svg className="w-3.5 h-3.5 text-emerald-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-                Export PDF Note
-              </a>
-
-              <button
-                type="button"
-                onClick={() => setShowPrescriptionModal(true)}
-                className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm shadow-blue-500/20 transition-all"
-              >
-                <span className="font-bold text-sm">℞</span>
-                Official Rx & Discharge PDF
-              </button>
-
-              <button
-                type="button"
-                onClick={handleGenerateAi}
-                disabled={generatingAi}
-                className="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow-sm shadow-blue-500/20 transition-all"
-              >
-                {generatingAi ? (
-                  <>
-                    <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    Generating Note...
-                  </>
-                ) : (
-                  <>
-                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                    </svg>
-                    Run AI Note Generator
-                  </>
-                )}
-              </button>
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+              {knownPatients
+                .filter((kp) => !directorySearch || kp.synthetic_id.toLowerCase().includes(directorySearch.toLowerCase()) || kp.id.toLowerCase().includes(directorySearch.toLowerCase()))
+                .map((kp) => (
+                  <button
+                    key={kp.id}
+                    onClick={() => {
+                      setActivePatientId(kp.synthetic_id || kp.id);
+                      setViewMode("chart");
+                    }}
+                    className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 hover:border-blue-500 hover:bg-blue-50/50 dark:hover:bg-blue-950/30 text-left transition-all group shadow-sm flex items-center justify-between"
+                  >
+                    <div>
+                      <span className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 block">
+                        {kp.synthetic_id}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        ID: {kp.id.slice(0, 8)}...
+                      </span>
+                    </div>
+                    <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 group-hover:translate-x-0.5 transition-transform">
+                      Open Chart →
+                    </span>
+                  </button>
+                ))}
             </div>
           </div>
-
-          {/* Sub Navigation Tabs */}
-          <nav className="mt-4 flex items-center gap-2 border-t border-slate-100 dark:border-slate-800 pt-3 text-xs font-semibold overflow-x-auto">
-            <Link
-              href={`/clinician/${patient.id}`}
-              className="px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold"
-            >
-              360 Overview
-            </Link>
-            <Link
-              href={`/clinician/${patient.id}/summary`}
-              className="px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              Clinical Summary & CDS
-            </Link>
-            <Link
-              href={`/clinician/${patient.id}/timeline`}
-              className="px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              Patient Timeline
-            </Link>
-            <Link
-              href={`/clinician/${patient.id}/documents`}
-              className="px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              Document OCR Review
-            </Link>
-            <Link
-              href={`/clinician/${patient.id}/orchestrate`}
-              className="px-3 py-1.5 rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              Pipeline Orchestrator
-            </Link>
-          </nav>
         </div>
-      </div>
-
+      ) : (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
         {/* Critical Alerts Banner */}
         {urgentAlerts.length > 0 && (
@@ -516,24 +556,43 @@ export default function ClinicianPatient360Page({
 
               {summary?.draft?.sections && summary.draft.sections.length > 0 ? (
                 <div className="space-y-4 pt-2">
-                  {summary.draft.sections.map((sec) => (
-                    <div
-                      key={sec.key}
-                      className="p-4 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2"
-                    >
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
-                        {sec.title}
-                      </h3>
-                      <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
-                        {sec.items.map((it, idx) => (
-                          <li key={idx} className="flex items-start gap-2">
-                            <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mt-1.5 shrink-0" />
-                            <span className="leading-relaxed">{it.text}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
+                  {summary.draft.sections.map((sec) => {
+                    const cleanedItems: string[] = [];
+                    const seen = new Set<string>();
+                    for (const it of sec.items) {
+                      const fmt = formatClinicalSummaryItem(it.text);
+                      if (!fmt) continue;
+                      const key = fmt.toLowerCase();
+                      if (seen.has(key)) continue;
+                      seen.add(key);
+                      cleanedItems.push(fmt);
+                    }
+                    if (cleanedItems.length === 0) return null;
+
+                    return (
+                      <div
+                        key={sec.key}
+                        className="p-4 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
+                            {sec.title}
+                          </h3>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {cleanedItems.length} {cleanedItems.length === 1 ? "entry" : "entries"}
+                          </span>
+                        </div>
+                        <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                          {cleanedItems.map((itemText, idx) => (
+                            <li key={idx} className="flex items-start gap-2">
+                              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-1.5 shrink-0" />
+                              <span className="leading-relaxed">{itemText}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="p-8 text-center text-xs text-slate-400 rounded-2xl bg-slate-50 dark:bg-slate-950">
@@ -677,13 +736,13 @@ export default function ClinicianPatient360Page({
                 </Link>
               </div>
 
-              {documents.length === 0 ? (
+              {uniqueDocuments.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4 text-center">
                   No clinical documents on file.
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {documents.map((d) => (
+                  {uniqueDocuments.map(({ doc: d, count }) => (
                     <div
                       key={d.id}
                       className="p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex items-start gap-2.5"
@@ -693,10 +752,15 @@ export default function ClinicianPatient360Page({
                         <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {d.filename}
                         </div>
-                        <div className="text-[10px] text-slate-400 flex items-center gap-2 mt-0.5">
+                        <div className="text-[10px] text-slate-400 flex items-center gap-2 mt-0.5 flex-wrap">
                           <span>{d.document_type || "Document"}</span>
                           <span>•</span>
                           <span>{Math.round(d.size_bytes / 1024)} KB</span>
+                          {count > 1 && (
+                            <span className="px-1.5 py-0.2 rounded bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 font-mono text-[9px] font-bold">
+                              {count} versions
+                            </span>
+                          )}
                         </div>
                       </div>
                       {d.needs_review ? (
@@ -729,30 +793,38 @@ export default function ClinicianPatient360Page({
               </div>
 
               <div className="space-y-2">
-                {timeline.slice(0, 5).map((e) => (
-                  <div
-                    key={e.id}
-                    className="p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 text-xs"
-                  >
-                    <div className="flex items-center justify-between text-[10px] text-slate-400 mb-1">
-                      <span className="uppercase font-mono font-semibold">{e.kind}</span>
-                      <span>{e.event_date ? new Date(e.event_date).toLocaleDateString() : "Undated"}</span>
+                {timeline.slice(0, 5).map((e) => {
+                  const formattedLabel = formatTimelineLabel(e.label);
+                  const formattedValue = formatTimelineValue(e.value);
+                  return (
+                    <div
+                      key={e.id}
+                      className="p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
+                        <span className="uppercase font-mono font-semibold px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                          {e.kind.replace(/_/g, " ")}
+                        </span>
+                        <span>{e.event_date ? new Date(e.event_date).toLocaleDateString() : "Recent"}</span>
+                      </div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        {formattedLabel}: <span className="font-normal text-slate-600 dark:text-slate-400">{formattedValue}</span>
+                      </div>
                     </div>
-                    <div className="font-semibold text-slate-800 dark:text-slate-200">
-                      {e.label}: <span className="font-normal text-slate-600 dark:text-slate-400">{e.value}</span>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
         </div>
       </div>
+      )}
 
       <PrescriptionModal
-        patientId={resolvedPatientId}
+        patientId={patient?.id || activePatientId}
         isOpen={showPrescriptionModal}
         onClose={() => setShowPrescriptionModal(false)}
+        onPrescriptionSaved={() => window.location.reload()}
       />
     </main>
   );

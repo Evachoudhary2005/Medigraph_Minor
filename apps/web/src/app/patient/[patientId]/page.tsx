@@ -6,6 +6,7 @@ import BiomarkerTrendVisualizer, {
   BiomarkerCategory,
 } from "@/components/BiomarkerTrendVisualizer";
 import PrescriptionModal from "@/components/PrescriptionModal";
+import { getUser, logout } from "@/lib/auth";
 
 type PatientInfo = {
   id: string;
@@ -80,17 +81,230 @@ type PillSchedule = {
     instructions: string;
     drugClass?: string;
     frequency?: string;
+    timing?: string;
+    duration?: string;
   }>;
 };
+
+function getSectionHeaderInfo(secKey: string, secTitle: string, lang: "en" | "hi") {
+  const k = (secKey || "").toLowerCase().replace(/[\s_-]+/g, "_");
+  if (k.includes("chief") || k.includes("complaint")) {
+    return {
+      icon: "🩺",
+      title: lang === "hi" ? "प्रमुख स्वास्थ्य शिकायतें (Chief Complaints)" : "Chief Complaints",
+    };
+  }
+  if (k.includes("present") || k.includes("hpi") || k.includes("illness")) {
+    return {
+      icon: "📖",
+      title: lang === "hi" ? "वर्तमान बीमारी का विवरण (History of Illness)" : "History of Present Illness",
+    };
+  }
+  if (k.includes("past") || k.includes("surgical") || k.includes("medical")) {
+    return {
+      icon: "🏥",
+      title: lang === "hi" ? "पूर्व चिकित्सा इतिहास (Past Medical History)" : "Past Medical History",
+    };
+  }
+  if (k.includes("medication") || k.includes("allergy") || k.includes("allergies")) {
+    return {
+      icon: "💊",
+      title: lang === "hi" ? "वर्तमान दवाइयां एवं ज्ञात एलर्जी (Medications & Allergies)" : "Active Medications & Allergies",
+    };
+  }
+  if (k.includes("family") || k.includes("personal") || k.includes("lifestyle")) {
+    return {
+      icon: "👨‍👩‍👧",
+      title: lang === "hi" ? "व्यक्तिगत व जीवनशैली विवरण (Lifestyle History)" : "Personal & Lifestyle History",
+    };
+  }
+  if (k.includes("demo") || k.includes("gender")) {
+    return {
+      icon: "👤",
+      title: lang === "hi" ? "रोगी विवरण (Demographics)" : "Patient Demographics",
+    };
+  }
+  return {
+    icon: "📋",
+    title: secTitle || "Clinical Record",
+  };
+}
+
+function formatPatientSummaryItem(
+  rawText: string,
+  sectionKey: string,
+  lang: "en" | "hi"
+): { label?: string; value: string; badge?: string } | null {
+  let t = (rawText || "").trim();
+  if (!t) return null;
+
+  // 1. JSON Object parsing: e.g. {"value": "4", "unit": "days"}
+  if (t.startsWith("{") && t.endsWith("}")) {
+    try {
+      const p = JSON.parse(t);
+      if (p.value !== undefined && p.unit) {
+        return {
+          label: lang === "hi" ? "लक्षणों की अवधि" : "Symptom Duration",
+          value: `${p.value} ${p.unit}`,
+          badge: lang === "hi" ? "अवधि" : "Duration",
+        };
+      }
+      if (p.value !== undefined) {
+        return {
+          label: lang === "hi" ? "मान" : "Clinical Value",
+          value: String(p.value),
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  // 2. JSON Array parsing: e.g. ["headache", "fever"]
+  if (t.startsWith("[") && t.endsWith("]")) {
+    try {
+      const p = JSON.parse(t);
+      if (Array.isArray(p)) {
+        const cleanArr = p
+          .map((item) => String(item).trim())
+          .filter(Boolean)
+          .map((item) => item.charAt(0).toUpperCase() + item.slice(1));
+        if (cleanArr.length === 0) return null;
+        return {
+          label: lang === "hi" ? "संबंधित लक्षण" : "Associated Symptoms",
+          value: cleanArr.join(", "),
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  // 3. Bare severity numbers e.g. "1", "2", "3", "4", "5"
+  if (/^\d+$/.test(t)) {
+    const num = parseInt(t, 10);
+    if (num <= 2) {
+      return {
+        label: lang === "hi" ? "दर्द की तीव्रता" : "Severity Assessment",
+        value: lang === "hi" ? `हल्का (स्तर ${num}/10)` : `Mild (Level ${num}/10)`,
+        badge: lang === "hi" ? "हल्का" : "Mild",
+      };
+    } else if (num <= 4) {
+      return {
+        label: lang === "hi" ? "दर्द की तीव्रता" : "Severity Assessment",
+        value: lang === "hi" ? `मध्यम (स्तर ${num}/10)` : `Moderate (Level ${num}/10)`,
+        badge: lang === "hi" ? "मध्यम" : "Moderate",
+      };
+    } else {
+      return {
+        label: lang === "hi" ? "दर्द की तीव्रता" : "Severity Assessment",
+        value: lang === "hi" ? `तीव्र (स्तर ${num}/10)` : `Severe (Level ${num}/10)`,
+        badge: lang === "hi" ? "गंभीर" : "Severe",
+      };
+    }
+  }
+
+  // 4. Onset keywords
+  const lower = t.toLowerCase();
+  if (lower === "sudden") {
+    return {
+      label: lang === "hi" ? "लक्षणों की शुरुआत" : "Symptom Onset",
+      value: lang === "hi" ? "अचानक शुरुआत (Sudden Onset)" : "Sudden onset",
+      badge: lang === "hi" ? "अचानक" : "Sudden",
+    };
+  }
+  if (lower === "gradual") {
+    return {
+      label: lang === "hi" ? "लक्षणों की शुरुआत" : "Symptom Onset",
+      value: lang === "hi" ? "धीरे-धीरे (Gradual Progression)" : "Gradual progression",
+      badge: lang === "hi" ? "धीमी" : "Gradual",
+    };
+  }
+
+  // 5. Habits / Lifestyle
+  if (lower === "never") {
+    return {
+      label: lang === "hi" ? "धूम्रपान / तंबाकू / शराब आदतें" : "Smoking / Alcohol Habits",
+      value: lang === "hi" ? "कभी नहीं (Non-user / Never)" : "Never / Non-smoker / Non-drinker",
+      badge: lang === "hi" ? "शून्य" : "None",
+    };
+  }
+  if (lower === "occasional") {
+    return {
+      label: lang === "hi" ? "जीवनशैली आदतें" : "Lifestyle Habits",
+      value: lang === "hi" ? "कभी-कभार (Occasional)" : "Occasional consumption",
+      badge: lang === "hi" ? "सीमित" : "Occasional",
+    };
+  }
+
+  // 6. Allergies: "no" / "none"
+  if (lower === "no" || lower === "none" || lower === "nkda") {
+    return {
+      label: lang === "hi" ? "ज्ञात दवा एलर्जी" : "Known Drug Allergies",
+      value: lang === "hi" ? "कोई ज्ञात दवा एलर्जी नहीं (NKDA)" : "No known drug allergies (NKDA)",
+      badge: "Verified",
+    };
+  }
+
+  // 7. Demographics: gender
+  if (lower.startsWith("gender:")) {
+    const g = lower.replace("gender:", "").trim();
+    return {
+      label: lang === "hi" ? "लिंग" : "Biological Gender",
+      value: g === "male" ? (lang === "hi" ? "पुरुष (Male)" : "Male") : (lang === "hi" ? "महिला (Female)" : "Female"),
+    };
+  }
+
+  // 8. Other / Dates: issue date: 2023-11-08
+  if (lower.startsWith("issue date:") || lower.startsWith("issue_date:")) {
+    const rawDate = t.split(":")[1]?.trim() || "";
+    const parsedDate = new Date(rawDate);
+    const dateFormatted = !isNaN(parsedDate.getTime())
+      ? parsedDate.toLocaleDateString(lang === "hi" ? "hi-IN" : "en-US", {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+        })
+      : rawDate;
+    return {
+      label: lang === "hi" ? "पर्चा / परामर्श दिनांक" : "Encounter / Prescription Date",
+      value: dateFormatted,
+      badge: "Date",
+    };
+  }
+
+  // 9. Chronic conditions: diabetes, hypertension, heart, thyroid
+  if (lower.includes("diabetes") || lower.includes("hypertension") || lower.includes("thyroid")) {
+    const formattedConds = t
+      .split(",")
+      .map((c) => c.trim())
+      .filter(Boolean)
+      .map((c) => c.charAt(0).toUpperCase() + c.slice(1))
+      .join(", ");
+    return {
+      label: lang === "hi" ? "पूर्व चिकित्सीय स्थिति" : "Chronic Medical Conditions",
+      value: formattedConds,
+      badge: lang === "hi" ? "इतिहास" : "History",
+    };
+  }
+
+  // 10. General capitalization & brand normalization
+  t = t.replace(/\(brand:\s*/gi, "(Brand: ");
+  const capitalized = t.charAt(0).toUpperCase() + t.slice(1);
+  return {
+    value: capitalized,
+  };
+}
 
 export default function PatientPortalDashboard({
   params,
 }: {
-  params: { patientId: string };
+  params?: { patientId?: string };
 }) {
   const router = useRouter();
   const routeParams = useParams();
-  const resolvedPatientId = ((routeParams?.patientId as string) || params?.patientId || "").trim();
+  const initialPatientId = ((routeParams?.patientId as string) || params?.patientId || "SYN-0001").trim();
+  const [activePatientId, setActivePatientId] = useState(initialPatientId);
 
   const [lang, setLang] = useState<"en" | "hi">("en");
   const [activeTab, setActiveTab] = useState<
@@ -120,21 +334,41 @@ export default function PatientPortalDashboard({
   const [biomarkers, setBiomarkers] = useState<BiomarkerCategory[]>([]);
   const [showPrescriptionModal, setShowPrescriptionModal] = useState(false);
 
+  // Access control guard
+  useEffect(() => {
+    const user = getUser();
+    if (!user) {
+      router.replace("/login");
+      return;
+    }
+    if (user.role === "clinician") {
+      router.replace("/clinician");
+      return;
+    }
+    if (user.role === "admin") {
+      router.replace("/clinic");
+      return;
+    }
+    if (user.role === "patient" && user.patient_id && activePatientId !== user.patient_id) {
+      setActivePatientId(user.patient_id);
+    }
+  }, [router, activePatientId]);
+
   // Load patient data
   useEffect(() => {
-    if (!resolvedPatientId) return;
+    if (!activePatientId) return;
 
     (async () => {
       setLoading(true);
       setErr(null);
       try {
         const [pRes, tRes, sRes, dRes, cRes, bRes] = await Promise.all([
-          fetch(`/api/v1/patients/${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/timeline?patient_id=${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/summary/${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/documents?patient_id=${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/consents/patient/${encodeURIComponent(resolvedPatientId)}`),
-          fetch(`/api/v1/patients/${encodeURIComponent(resolvedPatientId)}/biomarkers`),
+          fetch(`/api/v1/patients/${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/timeline?patient_id=${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/summary/${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/documents?patient_id=${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/consents/patient/${encodeURIComponent(activePatientId)}`),
+          fetch(`/api/v1/patients/${encodeURIComponent(activePatientId)}/biomarkers`),
         ]);
 
         if (!pRes.ok) {
@@ -149,8 +383,8 @@ export default function PatientPortalDashboard({
           if (pRes.status === 404) {
             throw new Error(
               lang === "en"
-                ? `Patient identifier "${resolvedPatientId}" was not found.`
-                : `रोगी पहचानकर्ता "${resolvedPatientId}" नहीं मिला।`
+                ? `Patient identifier "${activePatientId}" was not found.`
+                : `रोगी पहचानकर्ता "${activePatientId}" नहीं मिला।`
             );
           } else if (pRes.status >= 500) {
             throw new Error(
@@ -176,11 +410,17 @@ export default function PatientPortalDashboard({
         }
 
         // Load today's taken pills from localStorage
-        const todayKey = `medigraph_pills_${resolvedPatientId}_${new Date().toISOString().slice(0, 10)}`;
+        const todayKey = `medigraph_pills_${activePatientId}_${new Date().toISOString().slice(0, 10)}`;
         try {
           const saved = localStorage.getItem(todayKey);
           if (saved) setTakenPills(JSON.parse(saved));
         } catch {}
+
+        // Load known patients list for instant switcher
+        fetch("/api/v1/patients")
+          .then((r) => (r.ok ? r.json() : []))
+          .then((list) => setKnownPatients(list.slice(0, 15)))
+          .catch(() => {});
       } catch (e: any) {
         try {
           const listRes = await fetch("/api/v1/patients");
@@ -203,13 +443,13 @@ export default function PatientPortalDashboard({
         setLoading(false);
       }
     })();
-  }, [resolvedPatientId, lang]);
+  }, [activePatientId, lang]);
 
   // Toggle pill taken
   function togglePill(pillId: string) {
     setTakenPills((prev) => {
       const next = { ...prev, [pillId]: !prev[pillId] };
-      const todayKey = `medigraph_pills_${params.patientId}_${new Date().toISOString().slice(0, 10)}`;
+      const todayKey = `medigraph_pills_${activePatientId}_${new Date().toISOString().slice(0, 10)}`;
       try {
         localStorage.setItem(todayKey, JSON.stringify(next));
       } catch {}
@@ -219,7 +459,10 @@ export default function PatientPortalDashboard({
 
   // Parse medication events into a clean daily schedule
   const pillSchedule = useMemo<PillSchedule[]>(() => {
-    const medEvents = timeline.filter((e) => e.kind === "medication");
+    const medEvents = [...timeline]
+      .filter((e) => e.kind === "medication")
+      .sort((a, b) => (b.source === "doctor_prescription" ? 1 : 0) - (a.source === "doctor_prescription" ? 1 : 0));
+
     const morningList: PillSchedule["meds"] = [];
     const afternoonList: PillSchedule["meds"] = [];
     const eveningList: PillSchedule["meds"] = [];
@@ -233,20 +476,28 @@ export default function PatientPortalDashboard({
       if (!key || seen.has(key)) return;
       seen.add(key);
 
-      const dose = norm.dose_value ? `${norm.dose_value}${norm.dose_unit || "mg"}` : m.value || "";
+      const dose = norm.dose_value ? `${norm.dose_value}${norm.dose_unit || "mg"}` : (norm.dose || m.value || "");
       const freq = (norm.frequency || "").toUpperCase();
-      const generic = norm.generic || m.label;
+      const generic = norm.generic || norm.generic_name || m.label;
       const drugClass = norm.drug_class || "";
+      const timingStr = (norm.timing || "").toLowerCase();
+      const durationStr = norm.duration || "";
 
-      let instructions = "Take with a glass of water";
-      if (drugClass.includes("statin") || key.includes("statin")) {
-        instructions = "Take at bedtime with or without food";
-      } else if (drugClass.includes("nsaid") || key.includes("paracetamol") || key.includes("ibuprofen")) {
-        instructions = "Take after meals to avoid stomach irritation";
-      } else if (drugClass.includes("ppi") || key.includes("prazole")) {
-        instructions = "Take 30 mins before morning breakfast";
-      } else if (drugClass.includes("metformin")) {
-        instructions = "Take with dinner or breakfast";
+      let instructions = norm.instructions || "Take with a glass of water";
+      if (lang === "hi" && norm.instructions_hi) {
+        instructions = norm.instructions_hi;
+      } else if (lang === "en" && norm.instructions_en) {
+        instructions = norm.instructions_en;
+      } else if (!norm.instructions_en && !norm.instructions_hi) {
+        if (drugClass.includes("statin") || key.includes("statin")) {
+          instructions = lang === "hi" ? "रात को सोते समय भोजन के साथ या बिना लें" : "Take at bedtime with or without food";
+        } else if (drugClass.includes("nsaid") || key.includes("paracetamol") || key.includes("ibuprofen")) {
+          instructions = lang === "hi" ? "पेट की जलन से बचने के लिए भोजन के बाद लें" : "Take after meals to avoid stomach irritation";
+        } else if (drugClass.includes("ppi") || key.includes("prazole")) {
+          instructions = lang === "hi" ? "सुबह नाश्ते से 30 मिनट पहले लें" : "Take 30 mins before morning breakfast";
+        } else if (drugClass.includes("metformin")) {
+          instructions = lang === "hi" ? "रात या सुबह भोजन के साथ लें" : "Take with dinner or breakfast";
+        }
       }
 
       const item = {
@@ -257,21 +508,27 @@ export default function PatientPortalDashboard({
         instructions,
         drugClass,
         frequency: freq || "Daily",
+        timing: norm.timing,
+        duration: durationStr,
       };
 
-      // Slot by frequency or class
-      if (freq === "BD" || freq === "BID") {
+      // Slot by timing or frequency
+      if (timingStr.includes("bedtime") || freq === "HS") {
+        bedtimeList.push(item);
+      } else if (freq === "BD" || freq === "BID") {
         morningList.push(item);
         eveningList.push({ ...item, id: `${item.id}-pm` });
       } else if (freq === "TDS" || freq === "TID") {
         morningList.push(item);
         afternoonList.push({ ...item, id: `${item.id}-noon` });
         eveningList.push({ ...item, id: `${item.id}-pm` });
-      } else if (freq === "HS" || drugClass.includes("statin") || drugClass.includes("sedative")) {
-        bedtimeList.push(item);
+      } else if (timingStr.includes("lunch") || timingStr.includes("afternoon")) {
+        afternoonList.push(item);
+      } else if (timingStr.includes("dinner") || timingStr.includes("evening")) {
+        eveningList.push(item);
       } else {
         // Default once daily (OD)
-        if (drugClass.includes("ppi")) {
+        if (drugClass.includes("ppi") || timingStr.includes("breakfast")) {
           morningList.push(item);
         } else if (drugClass.includes("anxiolytic") || drugClass.includes("benzodiazepine")) {
           bedtimeList.push(item);
@@ -287,7 +544,7 @@ export default function PatientPortalDashboard({
       { timeOfDay: "evening", labelEn: "Evening (Dinner)", labelHi: "शाम (रात का खाना)", icon: "🌅", meds: eveningList },
       { timeOfDay: "bedtime", labelEn: "Bedtime (Night)", labelHi: "सोने से पहले (रात)", icon: "🌙", meds: bedtimeList },
     ];
-  }, [timeline]);
+  }, [timeline, lang]);
 
   // Extract lab biomarkers & vitals
   const labMetrics = useMemo(() => {
@@ -509,12 +766,12 @@ export default function PatientPortalDashboard({
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
-                {lang === "en" ? "Local on-premises clinical records" : "स्थानीय ऑन-प्रिमाइसेस स्वास्थ्य रिकॉर्ड"}
+                {lang === "en" ? "Encrypted on-premises personal health record" : "सुरक्षित ऑन-प्रिमाइसेस व्यक्तिगत स्वास्थ्य रिकॉर्ड"}
               </p>
             </div>
           </div>
 
-          {/* Right controls: Language + Download Prescription PDF */}
+          {/* Right controls: Prescription PDF + Language toggle + Sign out */}
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -546,6 +803,15 @@ export default function PatientPortalDashboard({
                 हिन्दी
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={logout}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-500 hover:text-rose-600 hover:border-rose-300 dark:hover:border-rose-800 transition-colors cursor-pointer"
+              title="Sign out of Patient Portal"
+            >
+              {lang === "en" ? "Sign Out" : "लॉगआउट"}
+            </button>
           </div>
         </div>
       </header>
@@ -834,30 +1100,70 @@ export default function PatientPortalDashboard({
             {/* Sections of the summary draft */}
             {summary?.draft?.sections && summary.draft.sections.length > 0 ? (
               <div className="space-y-4">
-                {summary.draft.sections.map((sec) => (
-                  <div
-                    key={sec.key}
-                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                        {sec.title}
-                      </h3>
-                      <span className="text-[11px] font-mono text-slate-400">
-                        {sec.items.length} {lang === "en" ? "observations" : "तथ्य"}
-                      </span>
-                    </div>
+                {summary.draft.sections.map((sec) => {
+                  const headerInfo = getSectionHeaderInfo(sec.key, sec.title, lang);
 
-                    <ul className="space-y-2 text-sm text-slate-700 dark:text-slate-300">
-                      {sec.items.map((item, idx) => (
-                        <li key={idx} className="flex items-start gap-2.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-2 shrink-0" />
-                          <span className="leading-relaxed">{item.text}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
+                  // Format and deduplicate items
+                  const formattedItems: Array<{ label?: string; value: string; badge?: string }> = [];
+                  const seenKeys = new Set<string>();
+
+                  for (const item of sec.items) {
+                    const res = formatPatientSummaryItem(item.text, sec.key, lang);
+                    if (!res) continue;
+                    const dedupKey = `${res.label || ""}:${res.value.toLowerCase().trim()}`;
+                    if (seenKeys.has(dedupKey)) continue;
+                    seenKeys.add(dedupKey);
+                    formattedItems.push(res);
+                  }
+
+                  if (formattedItems.length === 0) return null;
+
+                  return (
+                    <div
+                      key={sec.key}
+                      className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-3.5"
+                    >
+                      <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                          <span className="text-base">{headerInfo.icon}</span>
+                          <span>{headerInfo.title}</span>
+                        </h3>
+                        <span className="text-[11px] font-mono font-medium px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                          {formattedItems.length} {lang === "en" ? "items" : "विवरण"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2">
+                        {formattedItems.map((item, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-start justify-between gap-3 p-3 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800/80 text-xs sm:text-sm"
+                          >
+                            <div className="flex items-start gap-2.5">
+                              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-2 shrink-0" />
+                              <div>
+                                {item.label && (
+                                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                    {item.label}:
+                                  </div>
+                                )}
+                                <div className="font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
+                                  {item.value}
+                                </div>
+                              </div>
+                            </div>
+
+                            {item.badge && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold font-mono uppercase tracking-wider bg-blue-50 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900 shrink-0">
+                                {item.badge}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center text-slate-400">
@@ -1235,7 +1541,7 @@ export default function PatientPortalDashboard({
       )}
 
       <PrescriptionModal
-        patientId={resolvedPatientId}
+        patientId={patient?.id || activePatientId}
         isOpen={showPrescriptionModal}
         onClose={() => setShowPrescriptionModal(false)}
         defaultLang={lang}

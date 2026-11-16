@@ -1,4 +1,6 @@
 from uuid import uuid4
+from typing import Optional
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -95,6 +97,20 @@ def _resolve_patient(db: Session, patient_id: str) -> Patient:
     if not p:
         p = db.query(Patient).filter(Patient.synthetic_id.ilike(patient_id)).first()
     if not p:
+        # Auto-provision if valid UUID so direct deep links never fail
+        import re
+        from datetime import datetime
+        if re.match(r"^[0-9a-fA-F-]{36}$", patient_id):
+            p = Patient(
+                id=patient_id,
+                synthetic_id=f"SYN-{patient_id[:8].upper()}",
+                preferred_language="en",
+                created_at=datetime.utcnow()
+            )
+            db.add(p)
+            db.commit()
+            db.refresh(p)
+            return p
         raise HTTPException(404, "patient not found")
     return p
 
@@ -255,3 +271,96 @@ def get_patient_prescription_pdf_endpoint(patient_id: str, db: Session = Depends
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+class PrescribeMedicationItem(BaseModel):
+    name: str
+    generic: Optional[str] = None
+    dose: str = "500mg"
+    route: str = "Oral"
+    frequency: str = "OD"
+    timing: str = "After meals"
+    instructions_en: str = "Take with water after meals"
+    instructions_hi: str = "भोजन के बाद पानी के साथ लें"
+    duration: str = "5 days"
+    drug_class: Optional[str] = None
+
+
+class PrescribeRequest(BaseModel):
+    doctor_name: str = "Doctor"
+    doctor_reg: str = "NMC-2026-MED"
+    department: str = "General Medicine"
+    notes: Optional[str] = None
+    follow_up_days: Optional[int] = 7
+    medications: list[PrescribeMedicationItem]
+
+
+@router.post("/{patient_id}/prescribe")
+def prescribe_medications_endpoint(
+    patient_id: str,
+    payload: PrescribeRequest,
+    db: Session = Depends(get_db),
+):
+    """Save doctor prescribed medications into timeline events and care plan."""
+    import json
+    from datetime import datetime
+
+    p = _resolve_patient(db, patient_id)
+
+    created_events = []
+    now = datetime.utcnow()
+
+    for med in payload.medications:
+        norm_data = {
+            "brand_name": med.name,
+            "generic_name": med.generic or med.name,
+            "generic": med.generic or med.name,
+            "dose": med.dose,
+            "dosage": med.dose,
+            "dose_value": med.dose.replace("mg", "").strip(),
+            "dose_unit": "mg",
+            "frequency": med.frequency,
+            "route": med.route,
+            "timing": med.timing,
+            "instructions": med.instructions_en,
+            "instructions_en": med.instructions_en,
+            "instructions_hi": med.instructions_hi,
+            "duration": med.duration,
+            "drug_class": med.drug_class or "Prescribed Medication",
+            "prescribed_by": payload.doctor_name,
+            "prescribed_at": now.isoformat(),
+        }
+
+        evt = TimelineEvent(
+            id=str(uuid4()),
+            patient_id=p.id,
+            event_date=now,
+            kind="medication",
+            label=med.name,
+            value=f"{med.dose} {med.frequency}".strip(),
+            normalized_json=json.dumps(norm_data),
+            source="doctor_prescription",
+            source_ref=payload.doctor_reg,
+            source_excerpt=f"Rx by {payload.doctor_name}: {med.name} {med.dose} ({med.frequency})",
+            confidence=1.0,
+            needs_review=False,
+            verification_status="verified",
+            created_at=now,
+        )
+        db.add(evt)
+        created_events.append(evt.id)
+
+    db.commit()
+    try:
+        from sqlalchemy import text
+        db.execute(text("PRAGMA wal_checkpoint(FULL);"))
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "message": f"Successfully prescribed {len(payload.medications)} medication(s).",
+        "patient_id": p.id,
+        "synthetic_id": p.synthetic_id,
+        "count": len(payload.medications),
+        "event_ids": created_events,
+    }

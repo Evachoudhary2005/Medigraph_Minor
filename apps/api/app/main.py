@@ -36,6 +36,10 @@ def on_startup():
 
 
 # Serve uploaded sample files (images, PDFs) for the document viewer
-app.mount("/samples", StaticFiles(directory="data/samples"), name="samples")
+from pathlib import Path
+_samples_dir = Path(__file__).resolve().parent.parent / "data" / "samples"
+_samples_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/samples", StaticFiles(directory=str(_samples_dir)), name="samples")
 
 app.include_router(api_router)
+# Reload trigger: v3

@@ -6,7 +6,11 @@ Handles both PaddleOCR 2.x (ocr()) and 3.x (predict()) result shapes.
 from __future__ import annotations
 
 import logging
+import os
 from typing import Optional
+
+# Ensure PaddleX uses local models without external network source check
+os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 import cv2
 import numpy as np

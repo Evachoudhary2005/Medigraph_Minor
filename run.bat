@@ -45,12 +45,33 @@ if not exist "apps\web\node_modules" (
 )
 
 echo [OK] Dependencies verified.
+
+
+:: Ensure local Ollama service is active
+where ollama >nul 2>nul
+if %errorlevel% equ 0 (
+    tasklist /fi "imagename eq ollama.exe" 2>nul | find /i "ollama.exe" >nul
+    if %errorlevel% neq 0 (
+        echo Starting local Ollama service...
+        start "Ollama Service" /B ollama serve
+    )
+) else (
+    if exist "%LOCALAPPDATA%\Programs\Ollama\ollama.exe" (
+        tasklist /fi "imagename eq ollama.exe" 2>nul | find /i "ollama.exe" >nul
+        if %errorlevel% neq 0 (
+            echo Starting local Ollama service...
+            start "Ollama Service" /B "%LOCALAPPDATA%\Programs\Ollama\ollama.exe" serve
+        )
+    )
+)
+
 echo.
 echo Launching MediGraph API (Port 8000)...
-start "MediGraph API (Port 8000)" cmd /k "cd /d "%~dp0apps\api" && .venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000"
+set OLLAMA_HOST=http://127.0.0.1:11434
+start "MediGraph API (Port 8000)" /D "%~dp0apps\api" cmd /k "set OLLAMA_HOST=http://127.0.0.1:11434&& .venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000"
 
 echo Launching MediGraph Web (Port 3000)...
-start "MediGraph Web (Port 3000)" cmd /k "cd /d "%~dp0apps\web" && npm run dev"
+start "MediGraph Web (Port 3000)" /D "%~dp0apps\web" cmd /k "npm run dev"
 
 echo.
 echo =======================================================

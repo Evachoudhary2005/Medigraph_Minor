@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import FhirPanel from "@/components/FhirPanel";
+import ClinicianHeader from "@/components/ClinicianHeader";
 
 type Item = {
   event_id: string;
@@ -373,34 +374,15 @@ export default function SummaryDashboard({ params }: { params: { patientId: stri
   );
 
   return (
-    <main className="max-w-5xl mx-auto p-8 print:p-0 font-sans text-slate-900 dark:text-slate-100">
-      {/* Top Breadcrumb Navigation */}
-      <div className="flex items-center justify-between gap-4 text-xs mb-6 print:hidden">
-        <div className="flex items-center gap-2">
-          <Link href="/clinician" className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 font-medium">
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <polyline points="15 18 9 12 15 6" />
-            </svg>
-            Clinician Dashboard
-          </Link>
-          <span className="text-slate-300 dark:text-slate-700">/</span>
-          <span className="text-slate-700 dark:text-slate-300 font-medium">Clinical Summary</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <Link href={"/clinician/" + patientId + "/timeline"} className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1">
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <polyline points="3 6 9 12 13 8 21 16" />
-            </svg>
-            Encounter Timeline Report
-          </Link>
-          <span className="text-slate-300 dark:text-slate-700">•</span>
-          <Link href={"/clinician/" + patientId + "/orchestrate"} className="text-indigo-600 dark:text-indigo-400 hover:underline">
-            Pipeline
-          </Link>
-        </div>
-      </div>
-
-      {/* Main Header */}
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <ClinicianHeader
+        patientId={patientId}
+        activeTab="summary"
+        onGenerateAi={generateNote}
+        generatingAi={generatingAi}
+      />
+      <main className="max-w-5xl mx-auto p-8 print:p-0 font-sans text-slate-900 dark:text-slate-100">
+        {/* Main Header */}
       <header className="border-b border-slate-200 dark:border-slate-800 pb-6 flex items-start justify-between gap-4 flex-wrap">
         <div>
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-[11px] font-semibold tracking-wide uppercase mb-2">
@@ -852,5 +834,6 @@ export default function SummaryDashboard({ params }: { params: { patientId: stri
         MediGraph Clinical Record System • HIPAA / GDPR Compliant Local Processing
       </footer>
     </main>
+    </div>
   );
 }

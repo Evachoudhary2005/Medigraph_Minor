@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
+import ClinicianHeader from "@/components/ClinicianHeader";
 
 type OrchestrateResult = {
   patient_id: string;
@@ -120,47 +121,13 @@ export default function OrchestratePage({ params }: { params: { patientId: strin
   }
 
   return (
-    <main className="max-w-6xl mx-auto p-6 md:p-10 font-sans text-slate-900 dark:text-slate-100">
-      {/* Top Breadcrumb Navigation */}
-      <div className="flex items-center justify-between gap-4 text-xs mb-6">
-        <div className="flex items-center gap-2">
-          <Link
-            href="/clinician"
-            className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white flex items-center gap-1 font-medium"
-          >
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <polyline points="15 18 9 12 15 6" />
-            </svg>
-            Clinician Dashboard
-          </Link>
-          <span className="text-slate-300 dark:text-slate-700">/</span>
-          <span className="text-slate-700 dark:text-slate-300 font-medium">Pipeline Orchestration</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <Link
-            href={"/clinician/" + patientId + "/timeline"}
-            className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 text-xs font-medium"
-          >
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <polyline points="3 6 9 12 13 8 21 16" />
-            </svg>
-            Timeline Report
-          </Link>
-          <span className="text-slate-300 dark:text-slate-700">•</span>
-          <Link
-            href={"/clinician/" + patientId + "/summary"}
-            className="text-purple-600 dark:text-purple-400 hover:underline flex items-center gap-1 text-xs font-medium"
-          >
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-            </svg>
-            AI Summary Studio
-          </Link>
-        </div>
-      </div>
-
-      {/* Main Header */}
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20">
+      <ClinicianHeader
+        patientId={patientId}
+        activeTab="orchestrate"
+      />
+      <main className="max-w-6xl mx-auto p-6 md:p-10 font-sans text-slate-900 dark:text-slate-100">
+        {/* Main Header */}
       <header className="border-b border-slate-200 dark:border-slate-800 pb-6 flex items-start justify-between gap-4 flex-wrap">
         <div>
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold tracking-wide uppercase mb-2">
@@ -547,5 +514,6 @@ export default function OrchestratePage({ params }: { params: { patientId: strin
         </div>
       )}
     </main>
+    </div>
   );
 }
