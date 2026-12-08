@@ -3,15 +3,17 @@
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
-# 1. Environment Variables & Secrets (CRITICAL FOR GITHUB)
+# 1. Environment Variables & Secrets
 # ------------------------------------------------------------------------------
 .env
 .env.*
 .env.bak
 .env.backup
 *.env
-# Ensure example file is tracked so others can configure the project:
+*.env.bak
+# Ensure template env files remain tracked:
 !.env.example
+!apps/*/.env.example
 
 # ------------------------------------------------------------------------------
 # 2. Python & Virtual Environments
@@ -22,27 +24,33 @@ __pycache__/
 *.so
 .Python
 
-# Virtual environments
+# Virtual environments (including backup/old venvs like .venv_old)
 .venv/
+.venv*/
 venv/
+venv*/
 ENV/
 env/
 apps/*/.venv/
-apps/*/*/venv/
+apps/*/.venv*/
+apps/*/venv/
+apps/*/venv*/
 
-# Python packaging & distribution
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
+# Python packaging & distribution (anchored so app source dirs like src/lib/ aren't ignored)
+/build/
+/develop-eggs/
+/dist/
+/downloads/
+/eggs/
+/.eggs/
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
+/wheels/
+apps/*/build/
+apps/*/dist/
 *.egg-info/
 .installed.cfg
 *.egg
@@ -62,14 +70,18 @@ coverage.xml
 *.cover
 
 # ------------------------------------------------------------------------------
-# 4. Node.js & Frontend (Next.js / React)
+# 4. Node.js, TypeScript & Next.js Frontend
 # ------------------------------------------------------------------------------
 node_modules/
 apps/*/node_modules/
 .next/
-out/
+apps/*/.next/
+/out/
+apps/web/out/
+.swc/
 .turbo/
 .vercel/
+*.tsbuildinfo
 
 # Package manager logs
 npm-debug.log*
@@ -79,44 +91,66 @@ pnpm-debug.log*
 lerna-debug.log*
 
 # ------------------------------------------------------------------------------
-# 5. AI / ML Models & Caches (Faster-Whisper, PaddleOCR, HuggingFace, Ollama)
+# 5. AI / ML Models, OCR & Caches (Faster-Whisper, PaddleOCR/PaddleX, HF, Ollama)
 # ------------------------------------------------------------------------------
 .cache/
+.paddlex/
 .paddleocr/
+.paddle_cache/
 huggingface/
 models/downloads/
 *.pt
 *.pth
 *.onnx
 *.bin
+*.safetensors
+*.gguf
 
-# Executable Binaries & JAR files (exceeds GitHub 100MB limit)
+# Executable Binaries, JARs & JVM crash logs (e.g. validator_cli.jar > 100MB)
 *.jar
 *.war
 *.ear
 apps/api/tools/*.jar
+hs_err_pid*
 
 # ------------------------------------------------------------------------------
-# 6. Data, Exports, Uploads & Media Files
+# 6. Data, Runtime Uploads, Exports & Media Files
 # ------------------------------------------------------------------------------
 data/exports/
 data/synthetic/*.pdf
 data/uploads/
 data/temp/
+apps/api/data/uploads/
+apps/api/data/exports/
+apps/api/data/temp/
+# Patient documents uploaded at runtime (existing tracked samples stay tracked):
+apps/api/data/samples/
+
+# Audio / media files (Faster-Whisper / Sarvam STT test & runtime clips)
 *.wav
 *.mp3
 *.ogg
+*.opus
 *.flac
 *.m4a
+*.aac
+*.webm
 
 # ------------------------------------------------------------------------------
-# 7. Databases & Local Storage
+# 7. Databases & Local Storage (SQLite WAL/SHM/Journal)
 # ------------------------------------------------------------------------------
 *.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
 *.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.db
 *.db-journal
 *.db-wal
+*.db-shm
 
 # ------------------------------------------------------------------------------
 # 8. Operating System & Editor / IDE Files
@@ -132,6 +166,9 @@ $RECYCLE.BIN/
 .AppleDouble
 .LSOverride
 ._*
+
+# Linux
+.directory
 
 # IDEs & Editors
 .idea/

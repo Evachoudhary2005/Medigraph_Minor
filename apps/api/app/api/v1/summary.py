@@ -278,6 +278,13 @@ def generate_ai_summary(patient_id: str, actor: str = "clinician",
 
     result = generate_narrative(patient_id, db)
 
+    narrative_patient = result["narrative"]
+    if (p.preferred_language or "en") == "hi" and result.get("narrative") and not result.get("error"):
+        from app.services.sarvam_client import sarvam_translate
+        translated = sarvam_translate(result["narrative"], target_language="hi", source_language="en")
+        if translated:
+            narrative_patient = translated
+
     # Store as a summary_draft with a single-section narrative
     prev = (
         db.query(SummaryDraft)
@@ -324,6 +331,8 @@ def generate_ai_summary(patient_id: str, actor: str = "clinician",
     return {
         "patient_id": patient_id,
         "narrative": result["narrative"],
+        "narrative_patient": narrative_patient,
+        "language": p.preferred_language or "en",
         "model": result.get("model"),
         "generated_at": result.get("generated_at"),
         "facts_used": result.get("facts_used", 0),

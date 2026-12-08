@@ -106,31 +106,38 @@ export default function DocumentsPage({ params }: { params: { patientId: string 
   return (
     <main className="max-w-2xl mx-auto p-8">
       <Link href={"/intake/" + patientId} className="text-sm text-blue-600 hover:underline">
-        Back to intake
+        {lang === "hi" ? "← प्रवेश पर वापस जाएं" : "← Back to intake"}
       </Link>
-      <h1 className="mt-2 text-2xl font-semibold">Upload medical documents</h1>
-      <p className="text-slate-600 text-sm">
-        Add a photo or scan of any prescription, lab report, or discharge summary.
-        Your doctor will review it before your visit.
+      <h1 className="mt-2 text-2xl font-semibold">
+        {lang === "hi" ? "चिकित्सा दस्तावेज़ अपलोड करें" : "Upload medical documents"}
+      </h1>
+      <p className="text-slate-600 text-sm mt-1">
+        {lang === "hi"
+          ? "पर्चे, लैब रिपोर्ट या डिस्चार्ज समरी की फोटो या स्कैन जोड़ें। PaddleOCR और MedGemma आपके डॉक्टर के लिए विवरण तैयार करेंगे।"
+          : "Add a photo or scan of any prescription, lab report, or discharge summary. PaddleOCR and MedGemma will prepare it for your doctor before your visit."}
       </p>
 
       <div className="mt-4 flex items-center gap-3">
-        <span className="text-sm text-slate-600">Language:</span>
+        <span className="text-sm text-slate-600">{lang === "hi" ? "भाषा:" : "Language:"}</span>
         <select value={lang} onChange={e => setLang(e.target.value as "en" | "hi")}
                 className="border border-slate-300 rounded px-2 py-1 text-sm">
           <option value="en">English</option>
-          <option value="hi">Hindi</option>
+          <option value="hi">Hindi (हिन्दी)</option>
         </select>
       </div>
 
       <div onDragOver={e => e.preventDefault()} onDrop={onDrop}
            className="mt-6 border-2 border-dashed border-slate-300 rounded p-8 text-center bg-white">
-        <p className="text-slate-600">Drag a JPG, PNG, or PDF here, or</p>
+        <p className="text-slate-600">
+          {lang === "hi" ? "JPG, PNG या PDF यहाँ खींचें, या" : "Drag a JPG, PNG, or PDF here, or"}
+        </p>
         <button type="button" onClick={() => inputRef.current?.click()} disabled={uploading}
                 className="mt-3 px-4 py-2 rounded bg-blue-600 text-white disabled:opacity-50">
           {uploading
-            ? (processing ? "Analysing with AI..." : "Uploading...")
-            : "Choose file"}
+            ? (processing
+              ? (lang === "hi" ? "AI से विश्लेषण..." : "Analysing with AI...")
+              : (lang === "hi" ? "अपलोड हो रहा है..." : "Uploading..."))
+            : (lang === "hi" ? "फ़ाइल चुनें" : "Choose file")}
         </button>
         <input ref={inputRef} type="file"
                accept="image/jpeg,image/png,image/webp,application/pdf"
@@ -139,8 +146,8 @@ export default function DocumentsPage({ params }: { params: { patientId: string 
         {uploading && (
           <p className="mt-3 text-xs text-slate-500">
             {processing
-              ? "Running the AI pipeline. This may take up to 2 minutes on the first document."
-              : "Extracting text from your document..."}
+              ? (lang === "hi" ? "AI पाइपलाइन चल रही है..." : "Running the AI pipeline. This may take up to 2 minutes on the first document.")
+              : (lang === "hi" ? "दस्तावेज़ से टेक्स्ट निकाला जा रहा है..." : "Extracting text from your document...")}
           </p>
         )}
       </div>
@@ -149,18 +156,24 @@ export default function DocumentsPage({ params }: { params: { patientId: string 
 
       {doneFilename && !uploading && (
         <section className="mt-6 rounded border border-emerald-300 bg-emerald-50 p-4">
-          <h2 className="font-semibold text-emerald-900">Document received</h2>
+          <h2 className="font-semibold text-emerald-900">
+            {lang === "hi" ? "दस्तावेज़ प्राप्त हुआ" : "Document received"}
+          </h2>
           <p className="text-sm text-emerald-800 mt-1">
-            <span className="font-medium">{doneFilename}</span> has been processed.
-            A summary will be ready for your doctor to review before your visit.
+            <span className="font-medium">{doneFilename}</span>{" "}
+            {lang === "hi"
+              ? "को संसाधित किया गया है। आपके डॉक्टर के लिए सारांश तैयार होगा।"
+              : "has been processed. A summary will be ready for your doctor to review before your visit."}
           </p>
         </section>
       )}
 
       <section className="mt-8">
-        <h2 className="font-semibold">Your documents</h2>
+        <h2 className="font-semibold">{lang === "hi" ? "आपके दस्तावेज़" : "Your documents"}</h2>
         {docs.length === 0 && (
-          <p className="text-sm text-slate-500 mt-1">No documents uploaded yet.</p>
+          <p className="text-sm text-slate-500 mt-1">
+            {lang === "hi" ? "अभी तक कोई दस्तावेज़ अपलोड नहीं हुआ है।" : "No documents uploaded yet."}
+          </p>
         )}
         <ul className="mt-2 space-y-2">
           {docs.map(d => (
@@ -170,12 +183,15 @@ export default function DocumentsPage({ params }: { params: { patientId: string 
                   <div className="font-medium truncate">{d.filename}</div>
                   <div className="text-xs text-slate-500 mt-0.5">
                     {new Date(d.uploaded_at).toLocaleString()} - {(d.size_bytes / 1024).toFixed(0)} KB
+                    {d.verified_confidence != null ? ` · AI conf ${d.verified_confidence.toFixed(2)}` : ""}
                   </div>
                 </div>
                 <button onClick={() => deleteDoc(d.id, d.filename)}
                         disabled={deletingId === d.id}
                         className="text-xs px-3 py-1 rounded border border-red-300 text-red-700 hover:bg-red-50 disabled:opacity-50">
-                  {deletingId === d.id ? "Removing..." : "Remove"}
+                  {deletingId === d.id
+                    ? (lang === "hi" ? "हटाया जा रहा है..." : "Removing...")
+                    : (lang === "hi" ? "हटाएं" : "Remove")}
                 </button>
               </div>
             </li>

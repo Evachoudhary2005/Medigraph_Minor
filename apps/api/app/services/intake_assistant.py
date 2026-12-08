@@ -1,0 +1,399 @@
+"""Conversational medical intake assistant powered by Sarvam AI.
+
+Conducts bilingual (English / Hindi / Hinglish) patient intake using
+sarvam-105b-conversations, extracts structured answers aligned with the
+active MediGraph questionnaire schema, and exposes the next active
+question + pre-defined clickable options for unified chat UI rendering.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Optional
+
+from app.data.questionnaire_gm import REGISTRY
+from app.services.sarvam_client import get_chat_model, sarvam_chat
+
+log = logging.getLogger("medigraph.intake_assistant")
+
+_DURATION_UNITS = {"hours", "days", "weeks", "months", "years"}
+
+_DURATION_PRESETS = [
+    {"value": {"value": "1", "unit": "days"}, "label_en": "Since today (1 day)", "label_hi": "आज से (1 दिन)"},
+    {"value": {"value": "2", "unit": "days"}, "label_en": "2 days", "label_hi": "2 दिन"},
+    {"value": {"value": "3", "unit": "days"}, "label_en": "3 days", "label_hi": "3 दिन"},
+    {"value": {"value": "1", "unit": "weeks"}, "label_en": "1 week", "label_hi": "1 सप्ताह"},
+    {"value": {"value": "1", "unit": "months"}, "label_en": "1 month+", "label_hi": "1 महीना+"},
+]
+
+
+def _get_questionnaire_questions(questionnaire_id: str, mode: str) -> list[dict]:
+    if questionnaire_id == "gm_v1":
+        key = {
+            "full": "gm_v1",
+            "brief": "gm_v1_brief",
+            "returning": "gm_v1_returning",
+        }.get(mode, "gm_v1_brief")
+    else:
+        key = questionnaire_id
+    q = REGISTRY.get(key) or REGISTRY["gm_v1_brief"]
+    questions: list[dict] = []
+    for sec in q.get("sections", []):
+        for item in sec.get("questions", []):
+            questions.append(item)
+    return questions
+
+
+def _is_visible(question: dict, answers: dict[str, Any]) -> bool:
+    cond = question.get("visible_if")
+    if not cond:
+        return True
+    return str(answers.get(cond["question_id"])) == str(cond["equals"])
+
+
+def _is_answered(val: Any) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, str):
+        return bool(val.strip())
+    if isinstance(val, list):
+        return len(val) > 0
+    if isinstance(val, dict):
+        return bool(str(val.get("value", "")).strip())
+    return True
+
+
+def _compute_progress(questions: list[dict], answers: dict[str, Any]) -> tuple[list[dict], list[str], int, int]:
+    visible = [q for q in questions if _is_visible(q, answers)]
+    missing = [q["id"] for q in visible if not _is_answered(answers.get(q["id"]))]
+    total = len(visible)
+    completed = total - len(missing)
+    return visible, missing, completed, total
+
+
+def _build_active_question(question: Optional[dict], language: str) -> Optional[dict]:
+    if not question:
+        return None
+    qtype = question["type"]
+    options: list[dict] = []
+    if qtype in ("single_choice", "multi_choice"):
+        for opt in question.get("options", []):
+            options.append({
+                "value": opt["value"],
+                "label": opt["label_hi"] if language == "hi" else opt["label_en"],
+                "label_en": opt["label_en"],
+                "label_hi": opt["label_hi"],
+            })
+    elif qtype == "yes_no":
+        options = [
+            {
+                "value": "yes",
+                "label": "हाँ (Yes)" if language == "hi" else "Yes",
+                "label_en": "Yes",
+                "label_hi": "हाँ",
+            },
+            {
+                "value": "no",
+                "label": "नहीं (No)" if language == "hi" else "No",
+                "label_en": "No",
+                "label_hi": "नहीं",
+            },
+        ]
+    elif qtype == "duration":
+        for p in _DURATION_PRESETS:
+            options.append({
+                "value": p["value"],
+                "label": p["label_hi"] if language == "hi" else p["label_en"],
+                "label_en": p["label_en"],
+                "label_hi": p["label_hi"],
+            })
+
+    return {
+        "id": question["id"],
+        "type": qtype,
+        "text": question["text_hi"] if language == "hi" else question["text_en"],
+        "text_en": question["text_en"],
+        "text_hi": question["text_hi"],
+        "options": options,
+    }
+
+
+def _validate_single_value(q: dict, val: Any) -> Any:
+    """Validate and coerce a single answer value against a questionnaire item."""
+    if val is None:
+        return None
+    qtype = q["type"]
+
+    if qtype == "text":
+        txt = str(val).strip()
+        if not txt:
+            return None
+        if txt.lower() in (q["text_en"].strip().lower(), q["text_hi"].strip().lower()):
+            return None
+        return txt
+
+    if qtype == "yes_no":
+        s = str(val).strip().lower()
+        if s in ("yes", "true", "haan", "ha", "हाँ", "हां"):
+            return "yes"
+        if s in ("no", "false", "nahi", "nahin", "नहीं", "नही"):
+            return "no"
+        return None
+
+    if qtype == "single_choice":
+        valid_vals = {o["value"] for o in q.get("options", [])}
+        s = str(val).strip()
+        return s if s in valid_vals else None
+
+    if qtype == "multi_choice":
+        valid_vals = {o["value"] for o in q.get("options", [])}
+        items = val if isinstance(val, list) else [val]
+        picked = []
+        for item in items:
+            s = str(item).strip()
+            if s in valid_vals and s not in picked:
+                picked.append(s)
+        return picked if picked else None
+
+    if qtype == "duration":
+        if isinstance(val, dict):
+            num = str(val.get("value", "")).strip()
+            unit = str(val.get("unit", "days")).strip().lower()
+            if unit not in _DURATION_UNITS:
+                unit = "days"
+            if num:
+                return {"value": num, "unit": unit}
+    return None
+
+
+def _validate_extracted(raw_answers: dict[str, Any], q_by_id: dict[str, dict]) -> dict[str, Any]:
+    cleaned: dict[str, Any] = {}
+    if not isinstance(raw_answers, dict):
+        return cleaned
+    for qid, val in raw_answers.items():
+        q = q_by_id.get(qid)
+        if not q:
+            continue
+        coerced = _validate_single_value(q, val)
+        if coerced is not None:
+            cleaned[qid] = coerced
+    return cleaned
+
+
+def _format_schema_for_prompt(questions: list[dict], current_answers: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for q in questions:
+        qid = q["id"]
+        if not _is_visible(q, current_answers):
+            continue
+        cur = current_answers.get(qid)
+        answered = _is_answered(cur)
+        opts_desc = ""
+        if q.get("options"):
+            opts_desc = " | options: " + ", ".join(
+                f"{o['value']} ({o['label_en']})" for o in q["options"]
+            )
+        elif q["type"] == "duration":
+            opts_desc = ' | format: {"value": "<number>", "unit": "hours|days|weeks|months|years"}'
+        elif q["type"] == "yes_no":
+            opts_desc = ' | options: "yes", "no"'
+        status = f"ANSWERED={json.dumps(cur, ensure_ascii=False)}" if answered else "UNANSWERED"
+        lines.append(f"- {qid} [{q['type']}]: {q['text_en']}{opts_desc} -> {status}")
+    return "\n".join(lines)
+
+
+def build_initial_greeting(
+    *,
+    current_answers: dict[str, Any],
+    questionnaire_id: str = "gm_v1",
+    mode: str = "brief",
+    language: str = "en",
+) -> dict[str, Any]:
+    """Return the initial assistant greeting and the first unanswered question."""
+    questions = _get_questionnaire_questions(questionnaire_id, mode)
+    q_by_id = {q["id"]: q for q in questions}
+    _, missing, completed, total = _compute_progress(questions, current_answers)
+
+    if not missing:
+        reply = (
+            "आपकी प्रवेश जानकारी पहले से दर्ज है। यदि आपके पास कोई पर्चा या लैब रिपोर्ट है तो नीचे 📎 से अपलोड करें, या रिपोर्ट तैयार करने के लिए 'प्रवेश पूर्ण करें' चुनें।"
+            if language == "hi"
+            else "Your intake answers are already recorded! You can upload a prescription or lab report below for review, or complete your intake to generate your summary."
+        )
+        return {
+            "reply": reply,
+            "extracted_answers": {},
+            "active_question": None,
+            "missing_questions": [],
+            "completed_count": completed,
+            "total_count": total,
+            "ready_to_complete": True,
+            "model": "sarvam:intake-init",
+        }
+
+    first_q = q_by_id[missing[0]]
+    q_txt = first_q["text_hi"] if language == "hi" else first_q["text_en"]
+
+    if language == "hi":
+        intro = (
+            "वापसी पर स्वागत है! हमारे पास आपका पुराना रिकॉर्ड मौजूद है। "
+            if mode == "returning"
+            else "नमस्ते! मैं सर्वम मेडिकल प्रवेश सहायक हूँ। आप बोलकर, लिखकर, या नीचे दिए गए विकल्प चुनकर उत्तर दे सकते हैं। "
+        )
+    else:
+        intro = (
+            "Welcome back! We have your prior records on file. "
+            if mode == "returning"
+            else "Hello! I am your Sarvam medical intake assistant. You can speak, type, or tap the options below. "
+        )
+
+    return {
+        "reply": f"{intro}{q_txt}",
+        "extracted_answers": {},
+        "active_question": _build_active_question(first_q, language),
+        "missing_questions": missing,
+        "completed_count": completed,
+        "total_count": total,
+        "ready_to_complete": False,
+        "model": "sarvam:intake-init",
+    }
+
+
+def run_intake_turn(
+    *,
+    message: str,
+    history: list[dict[str, str]],
+    current_answers: dict[str, Any],
+    questionnaire_id: str = "gm_v1",
+    mode: str = "brief",
+    language: str = "en",
+    question_id: Optional[str] = None,
+    selected_value: Any = None,
+) -> dict[str, Any]:
+    """Process one patient turn, extract answers, and determine the next question."""
+    questions = _get_questionnaire_questions(questionnaire_id, mode)
+    q_by_id = {q["id"]: q for q in questions}
+
+    direct_extracted: dict[str, Any] = {}
+    if question_id and question_id in q_by_id and selected_value is not None:
+        coerced = _validate_single_value(q_by_id[question_id], selected_value)
+        if coerced is not None:
+            direct_extracted[question_id] = coerced
+
+    pre_merged = {**current_answers, **direct_extracted}
+    _, missing_pre, _, _ = _compute_progress(questions, pre_merged)
+    schema_text = _format_schema_for_prompt(questions, pre_merged)
+
+    next_hint = ""
+    if missing_pre:
+        cur_q = q_by_id[missing_pre[0]]
+        following_q = q_by_id[missing_pre[1]] if len(missing_pre) > 1 else None
+        if following_q:
+            next_hint = (
+                f"The patient is replying to {cur_q['id']}. Extract their answer from the USER message "
+                f"(plus any other fields they mentioned like duration/symptoms/conditions), "
+                f"and then ask the NEXT question: {following_q['id']} ({following_q['text_en']})."
+            )
+        else:
+            next_hint = (
+                f"The patient is replying to the final question {cur_q['id']}. "
+                f"Extract their answer from the USER message, then thank them and invite them "
+                f"to attach a prescription or lab report (📎) or click Complete Intake."
+            )
+    else:
+        next_hint = (
+            "All questions are now answered! Thank the patient warmly and ask them to "
+            "upload any prescription or lab report using the attach button if they have one, "
+            "or tap 'Complete Intake' to finish."
+        )
+
+    lang_instruction = (
+        "Respond in polite, simple Hindi (Devanagari script) unless the patient clearly prefers Hinglish."
+        if language == "hi"
+        else "Respond in warm, clear, simple English (unless the patient writes in Hindi/Hinglish, in which case match their language naturally)."
+    )
+
+    system_prompt = (
+        "You are MediGraph's conversational pre-consultation intake assistant powered by Sarvam AI.\n"
+        "YOUR JOB:\n"
+        "1. Extract ONLY what the PATIENT reported in their latest USER message into extracted_answers.\n"
+        "   NEVER copy the assistant's question text into extracted_answers.\n"
+        "2. Reply empathetically in 1-2 short sentences, acknowledging what they shared and asking the NEXT unanswered question.\n"
+        "3. NEVER diagnose, NEVER prescribe medication, and NEVER give medical advice.\n"
+        f"4. {lang_instruction}\n"
+        f"5. {next_hint}\n\n"
+        "QUESTIONNAIRE SCHEMA & CURRENT STATUS:\n"
+        f"{schema_text}\n\n"
+        "OUTPUT FORMAT (valid JSON only, no markdown fences):\n"
+        "{\n"
+        '  "reply": "<short empathetic response + next question or upload/complete prompt>",\n'
+        '  "extracted_answers": { "<question_id>": <value matching schema type/option values> }\n'
+        "}\n"
+        "Only include keys in extracted_answers that the patient actually provided or clarified in this message."
+    )
+
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    for turn in history[-8:]:
+        role = turn.get("role")
+        content = (turn.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content})
+    messages.append({"role": "user", "content": message.strip()})
+
+    model_name = get_chat_model()
+    raw = sarvam_chat(
+        messages=messages,
+        model=model_name,
+        temperature=0.2,
+        max_tokens=700,
+        json_mode=True,
+    )
+
+    llm_extracted: dict[str, Any] = {}
+    reply = ""
+    used_model = f"sarvam:{model_name}"
+
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            reply = str(parsed.get("reply") or "").strip()
+            llm_extracted = _validate_extracted(parsed.get("extracted_answers") or {}, q_by_id)
+        except Exception as exc:
+            log.warning("Failed to parse Sarvam intake JSON: %s", exc)
+
+    extracted = {**llm_extracted, **direct_extracted}
+    if missing_pre and missing_pre[0] not in extracted:
+        expected_q = q_by_id[missing_pre[0]]
+        if expected_q["type"] == "text" and message.strip():
+            extracted[expected_q["id"]] = message.strip()
+    merged_after = {**current_answers, **extracted}
+    _, missing_after, completed_after, total_after = _compute_progress(questions, merged_after)
+    next_q = q_by_id[missing_after[0]] if missing_after else None
+
+    if not reply:
+        used_model = "fallback:rule"
+
+        if next_q:
+            q_txt = next_q["text_hi"] if language == "hi" else next_q["text_en"]
+            reply = (
+                f"धन्यवाद, मैंने यह दर्ज कर लिया है। {q_txt}"
+                if language == "hi"
+                else f"Thank you, I have noted that. {q_txt}"
+            )
+        else:
+            reply = (
+                "धन्यवाद! सभी आवश्यक प्रश्न पूरे हो गए हैं। यदि आपके पास कोई पर्चा या लैब रिपोर्ट है तो 📎 से अपलोड करें, या 'प्रवेश पूर्ण करें' पर क्लिक करें।"
+                if language == "hi"
+                else "Thank you! All intake questions are complete. You can attach a prescription or lab report below for review, or click Complete Intake."
+            )
+
+    return {
+        "reply": reply,
+        "extracted_answers": extracted,
+        "active_question": _build_active_question(next_q, language),
+        "missing_questions": missing_after,
+        "completed_count": completed_after,
+        "total_count": total_after,
+        "ready_to_complete": len(missing_after) == 0,
+        "model": used_model,
+    }

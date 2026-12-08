@@ -28,7 +28,15 @@ export default function MicButton({ language, onResult, disabled, labels }: Prop
         },
       });
       streamRef.current = stream;
-      const mr = new MediaRecorder(stream, { mimeType: "audio/webm" });
+      const preferredMime =
+        typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : undefined;
+      const mr = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
       mediaRecorderRef.current = mr;
       chunksRef.current = [];
       mr.ondataavailable = e => { if (e.data.size > 0) chunksRef.current.push(e.data); };
@@ -36,7 +44,8 @@ export default function MicButton({ language, onResult, disabled, labels }: Prop
         setRecording(false);
         streamRef.current?.getTracks().forEach(t => t.stop());
         streamRef.current = null;
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        const mime = mr.mimeType || preferredMime || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type: mime });
         await upload(blob);
       };
       mr.start();
