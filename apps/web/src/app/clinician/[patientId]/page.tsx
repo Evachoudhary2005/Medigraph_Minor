@@ -7,7 +7,18 @@ import BiomarkerTrendVisualizer, {
 } from "@/components/BiomarkerTrendVisualizer";
 import PrescriptionModal from "@/components/PrescriptionModal";
 import ClinicianHeader from "@/components/ClinicianHeader";
-import { getUser } from "@/lib/auth";
+import ClinicalShell from "@/components/clinical/ClinicalShell";
+import Icon from "@/components/ui/Icon";
+import {
+  Badge,
+  Button,
+  ButtonLink,
+  Card,
+  CardHeader,
+  EmptyState,
+  ErrorBanner,
+  LoadingState,
+} from "@/components/ui";
 
 type Patient = {
   id: string;
@@ -68,17 +79,12 @@ type DocumentItem = {
 
 function formatClinicalSummaryItem(text: string): string | null {
   const t = (text || "").trim();
-  if (!t) return null;
-  if (/^\d+$/.test(t)) return null;
+  if (!t || /^\d+$/.test(t)) return null;
   if (t.startsWith("{") && t.endsWith("}")) {
     try {
       const parsed = JSON.parse(t);
-      if (parsed.value !== undefined && parsed.unit) {
-        return `Duration: ${parsed.value} ${parsed.unit}`;
-      }
-      if (parsed.value !== undefined) {
-        return `Value: ${parsed.value}`;
-      }
+      if (parsed.value !== undefined && parsed.unit) return `${parsed.value} ${parsed.unit}`;
+      if (parsed.value !== undefined) return `Value: ${parsed.value}`;
     } catch {
       return null;
     }
@@ -94,7 +100,7 @@ function formatClinicalSummaryItem(text: string): string | null {
   return t;
 }
 
-function formatTimelineLabel(label: string): string {
+function formatEventLabel(label: string): string {
   const l = (label || "").trim();
   const map: Record<string, string> = {
     q_cc_main: "Chief Complaint",
@@ -108,7 +114,7 @@ function formatTimelineLabel(label: string): string {
   return map[l] || l.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-function formatTimelineValue(value: string): string {
+function formatEventValue(value: string): string {
   const v = (value || "").trim();
   if (v.startsWith("{") && v.endsWith("}")) {
     try {
@@ -125,43 +131,45 @@ function formatTimelineValue(value: string): string {
   return v;
 }
 
-export default function ClinicianPatient360Page({
-  params,
-}: {
-  params?: { patientId?: string };
-}) {
+function eventTone(kind: string) {
+  switch (kind) {
+    case "medication":
+      return "accent";
+    case "lab_value":
+    case "vital":
+    case "observation":
+      return "purple";
+    case "demographic":
+    case "date":
+      return "neutral";
+    default:
+      return "warning";
+  }
+}
+
+export default function ClinicianPatient360Page() {
   const router = useRouter();
   const routeParams = useParams();
-  const initialPatientId = ((routeParams?.patientId as string) || params?.patientId || "SYN-0001").trim();
+  const initialPatientId = ((routeParams?.patientId as string) || "SYN-0001").trim();
   const [activePatientId, setActivePatientId] = useState(initialPatientId);
-
   const [patient, setPatient] = useState<Patient | null>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
   const [summary, setSummary] = useState<SummaryData | null>(null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [biomarkers, setBiomarkers] = useState<BiomarkerCategory[]>([]);
-  const [knownPatients, setKnownPatients] = useState<Array<{ id: string; synthetic_id: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const [aiErr, setAiErr] = useState<string | null>(null);
   const [generatingAi, setGeneratingAi] = useState(false);
   const [showPrescriptionModal, setShowPrescriptionModal] = useState(false);
 
-  // RBAC Access Control Guard
   useEffect(() => {
-    const user = getUser();
-    if (!user) {
-      router.replace("/login");
-      return;
-    }
-    if (user.role === "patient") {
-      router.replace(user.patient_id ? `/patient/${user.patient_id}` : "/patient");
-      return;
-    }
-  }, [router]);
+    setActivePatientId(initialPatientId);
+  }, [initialPatientId]);
 
   useEffect(() => {
     if (!activePatientId) return;
-
+    let mounted = true;
     (async () => {
       setLoading(true);
       setErr(null);
@@ -173,26 +181,15 @@ export default function ClinicianPatient360Page({
           fetch(`/api/v1/documents?patient_id=${encodeURIComponent(activePatientId)}`),
           fetch(`/api/v1/patients/${encodeURIComponent(activePatientId)}/biomarkers`),
         ]);
-
         if (!pRes.ok) {
-          // Attempt to load known registered patients so user can pick one immediately
-          try {
-            const listRes = await fetch("/api/v1/patients");
-            if (listRes.ok) {
-              const listData = await listRes.json();
-              setKnownPatients(listData.slice(0, 10));
-            }
-          } catch {}
-
           if (pRes.status === 404) {
-            throw new Error(`Patient identifier "${activePatientId}" was not found in database.`);
-          } else if (pRes.status >= 500) {
-            throw new Error(`Backend API error (${pRes.status}). Verify that the FastAPI server is running on port 8000.`);
-          } else {
-            throw new Error(`Failed to load patient (HTTP ${pRes.status}).`);
+            throw new Error(`Patient "${activePatientId}" was not found.`);
           }
+          throw new Error(`Failed to load patient (HTTP ${pRes.status}).`);
         }
-        setPatient(await pRes.json());
+        const pData = await pRes.json();
+        if (!mounted) return;
+        setPatient(pData);
         if (tRes.ok) setTimeline(await tRes.json());
         if (sRes.ok) setSummary(await sRes.json());
         if (dRes.ok) setDocuments(await dRes.json());
@@ -200,34 +197,23 @@ export default function ClinicianPatient360Page({
           const bData = await bRes.json();
           setBiomarkers(bData.categories || []);
         }
-
-        // Fetch known patients list for instant dropdown switcher
-        fetch("/api/v1/patients")
-          .then((r) => (r.ok ? r.json() : []))
-          .then((list) => setKnownPatients(list.slice(0, 30)))
-          .catch(() => {});
       } catch (e: any) {
-        // Attempt to load known registered patients if network or other failure
-        try {
-          const listRes = await fetch("/api/v1/patients");
-          if (listRes.ok) {
-            const listData = await listRes.json();
-            setKnownPatients(listData.slice(0, 10));
-          }
-        } catch {}
-        const isConnErr = e?.message?.includes("Failed to fetch") || e?.message?.includes("NetworkError");
-        if (isConnErr) {
-          setErr("Local API server (http://127.0.0.1:8000) is unreachable. Please ensure run.bat is running in your terminal.");
-        } else {
-          setErr(e?.message || String(e));
-        }
+        if (!mounted) return;
+        const msg = e?.message || String(e);
+        setErr(
+          msg.includes("Failed to fetch")
+            ? "Local API server is unreachable. Make sure the backend is running."
+            : msg
+        );
       } finally {
-        setLoading(false);
+        if (mounted) setLoading(false);
       }
     })();
+    return () => {
+      mounted = false;
+    };
   }, [activePatientId]);
 
-  // Extract Demographics (gender, age/dob)
   const demographics = useMemo(() => {
     const demoEvents = timeline.filter((e) => e.kind === "demographic" || e.kind === "date");
     let gender = "Unspecified";
@@ -241,7 +227,6 @@ export default function ClinicianPatient360Page({
     return { gender, dob };
   }, [timeline]);
 
-  // Extract Active Medications with full normalized details
   const medications = useMemo(() => {
     const medEvents = timeline.filter((e) => e.kind === "medication");
     const seen = new Set<string>();
@@ -256,13 +241,11 @@ export default function ClinicianPatient360Page({
       suspicious: boolean;
       suspiciousReason?: string;
     }> = [];
-
     for (const m of medEvents) {
       const norm = m.normalized || {};
       const key = (norm.generic || m.label || "").toLowerCase();
       if (!key || seen.has(key)) continue;
       seen.add(key);
-
       list.push({
         id: m.id,
         brand: norm.brand || m.label,
@@ -278,7 +261,6 @@ export default function ClinicianPatient360Page({
     return list;
   }, [timeline]);
 
-  // Extract Lab Values & Vitals
   const labAndVitals = useMemo(() => {
     return timeline
       .filter((e) => e.kind === "lab_value" || e.kind === "vital" || e.kind === "observation")
@@ -302,24 +284,20 @@ export default function ClinicianPatient360Page({
       });
   }, [timeline]);
 
-  // Deduplicated unique documents with counts
   const uniqueDocuments = useMemo(() => {
     const map = new Map<string, { doc: DocumentItem; count: number }>();
     for (const d of documents) {
       const existing = map.get(d.filename);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        map.set(d.filename, { doc: d, count: 1 });
-      }
+      if (existing) existing.count += 1;
+      else map.set(d.filename, { doc: d, count: 1 });
     }
     return Array.from(map.values());
   }, [documents]);
 
-  // Generate AI Summary Narrative
   async function handleGenerateAi() {
     if (!patient) return;
     setGeneratingAi(true);
+    setAiErr(null);
     try {
       const res = await fetch(`/api/v1/summary/${patient.id}/generate?actor=clinician`, {
         method: "POST",
@@ -327,7 +305,7 @@ export default function ClinicianPatient360Page({
       if (!res.ok) throw new Error("AI generation failed");
       router.push(`/clinician/${patient.id}/summary`);
     } catch (e: any) {
-      alert(`Error generating AI draft: ${e?.message}`);
+      setAiErr(`Error generating AI draft: ${e?.message}`);
     } finally {
       setGeneratingAi(false);
     }
@@ -335,86 +313,43 @@ export default function ClinicianPatient360Page({
 
   if (loading) {
     return (
-      <main className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
-        <div className="flex items-center gap-3 text-slate-500 text-sm">
-          <span className="w-5 h-5 rounded-full border-2 border-slate-300 border-t-blue-500 animate-spin" />
-          Loading patient 360 overview...
-        </div>
-      </main>
+      <ClinicalShell active="patients">
+        <LoadingState label="Loading patient overview..." />
+      </ClinicalShell>
     );
   }
 
   if (err || !patient) {
-    const isConnErr =
-      err?.includes("Local API server") ||
-      err?.includes("unreachable") ||
-      err?.includes("run.bat");
-
     return (
-      <main className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
-        <div className="max-w-lg w-full bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-8 text-center shadow-xl space-y-5">
-          <div className="w-14 h-14 rounded-2xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-900 flex items-center justify-center mx-auto text-2xl font-bold">
-            {isConnErr ? "🔌" : "🔍"}
-          </div>
-
-          <div>
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-              {isConnErr ? "Backend Server Offline" : "Patient Record Not Found"}
-            </h2>
-            <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed font-mono bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
+      <ClinicalShell active="patients">
+        <div className="mx-auto max-w-lg px-4 py-20">
+          <Card className="p-8 text-center">
+            <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-lg bg-warning-soft text-warning">
+              <Icon name="alert-triangle" className="w-5 h-5" />
+            </div>
+            <h2 className="text-base font-semibold text-ink">Unable to load patient</h2>
+            <p className="mt-2 rounded-lg border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink-muted">
               {err}
             </p>
-          </div>
-
-          {knownPatients.length > 0 && (
-            <div className="pt-2 text-left">
-              <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                Available Registered Patients (Click to open):
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {knownPatients.map((kp) => (
-                  <Link
-                    key={kp.id}
-                    href={`/clinician/${kp.id}`}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/40 border border-slate-200 dark:border-slate-700 hover:border-blue-400 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors"
-                  >
-                    <span className="font-semibold text-blue-600 dark:text-blue-400">
-                      {kp.synthetic_id}
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {kp.id.slice(0, 6)}...
-                    </span>
-                  </Link>
-                ))}
-              </div>
+            <div className="mt-5 flex justify-center gap-2">
+              <Button onClick={() => window.location.reload()} icon="refresh">
+                Retry
+              </Button>
+              <ButtonLink href="/clinician" variant="primary">
+                Back to patients
+              </ButtonLink>
             </div>
-          )}
-
-          <div className="flex items-center justify-center gap-3 pt-2">
-            <button
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium text-xs transition-colors"
-            >
-              🔄 Retry
-            </button>
-            <Link
-              href="/clinician"
-              className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs transition-colors"
-            >
-              Back to Clinician List
-            </Link>
-          </div>
+          </Card>
         </div>
-      </main>
+      </ClinicalShell>
     );
   }
 
   const urgentAlerts = summary?.alerts?.filter((a) => a.severity === "urgent") || [];
-  const cautionAlerts = summary?.alerts?.filter((a) => a.severity === "caution") || [];
+  const otherAlerts = summary?.alerts?.filter((a) => a.severity !== "urgent") || [];
 
   return (
-    <main className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-24">
-      {/* Top Breadcrumb & Patient Navigation Header */}
+    <ClinicalShell active="patients">
       <ClinicianHeader
         patientId={patient.id}
         syntheticId={patient.synthetic_id}
@@ -422,48 +357,59 @@ export default function ClinicianPatient360Page({
         createdAt={patient.created_at}
         gender={demographics.gender}
         activeTab="overview"
-        knownPatients={knownPatients}
         documentCount={documents.length}
         onOpenRxModal={() => setShowPrescriptionModal(true)}
         onGenerateAi={handleGenerateAi}
         generatingAi={generatingAi}
-        onSwitchPatient={(targetId) => {
-          setActivePatientId(targetId);
-        }}
+        onSwitchPatient={(targetId) => setActivePatientId(targetId)}
       />
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
-        {/* Critical Alerts Banner */}
+      <div className="mx-auto max-w-[1400px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        {aiErr && <ErrorBanner message={aiErr} />}
+
+        {/* Alerts */}
         {urgentAlerts.length > 0 && (
-          <div className="rounded-3xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-5 space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping" />
-              <h2 className="text-sm font-bold text-rose-900 dark:text-rose-200 uppercase tracking-wide">
-                Critical Red-Flag Alerts ({urgentAlerts.length})
-              </h2>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {urgentAlerts.map((a) => (
-                <div
-                  key={a.rule_id}
-                  className="p-3.5 rounded-2xl border border-rose-200/80 dark:border-rose-900/40 bg-white/80 dark:bg-slate-900/80 shadow-sm"
-                >
-                  <div className="font-bold text-xs text-rose-800 dark:text-rose-300">
-                    {a.name}
-                  </div>
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                    {a.description}
-                  </p>
-                  <p className="mt-1.5 text-[11px] font-mono text-rose-700 dark:text-rose-400">
-                    Rationale: {a.source_hint}
-                  </p>
+          <Card className="border-danger-border bg-danger-soft/60">
+            <div className="flex items-start gap-3 px-5 py-4">
+              <Icon name="alert-triangle" className="mt-0.5 w-4 h-4 shrink-0 text-danger" />
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-danger">
+                  Critical alerts ({urgentAlerts.length})
+                </h2>
+                <div className="mt-2 grid gap-2 md:grid-cols-2">
+                  {urgentAlerts.map((a) => (
+                    <div
+                      key={a.rule_id}
+                      className="rounded-lg border border-danger-border bg-surface px-3 py-2.5"
+                    >
+                      <div className="text-xs font-semibold text-ink">{a.name}</div>
+                      <p className="mt-0.5 text-xs text-ink-muted">{a.description}</p>
+                      <p className="mt-1 font-mono text-[11px] text-danger">
+                        {a.source_hint}
+                      </p>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              </div>
             </div>
-          </div>
+          </Card>
         )}
 
-        {/* Longitudinal Biomarker Trend Curves */}
+        {otherAlerts.length > 0 && (
+          <Card className="border-warning-border bg-warning-soft/50">
+            <div className="flex items-start gap-3 px-5 py-3.5">
+              <Icon name="info" className="mt-0.5 w-4 h-4 shrink-0 text-warning" />
+              <div className="flex flex-wrap gap-2">
+                {otherAlerts.map((a) => (
+                  <Badge key={a.rule_id} tone="warning">
+                    {a.name}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          </Card>
+        )}
+
         {biomarkers.length > 0 && (
           <BiomarkerTrendVisualizer
             categories={biomarkers}
@@ -472,136 +418,122 @@ export default function ClinicianPatient360Page({
           />
         )}
 
-        {/* 2-Column Clinical Cockpit */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left Column (2 Cols wide): Clinical Summary Note + Active Medications */}
-          <div className="lg:col-span-2 space-y-6">
-            {/* Clinical Summary Note Snapshot */}
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Clinical Impression & Care Plan Note
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Deterministic synthesis of complaints, timeline events, and OCR documents.
-                  </p>
-                </div>
-                <Link
-                  href={`/clinician/${patient.id}/summary`}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
-                >
-                  Edit / Sign Off →
-                </Link>
-              </div>
-
-              {summary?.draft?.sections && summary.draft.sections.length > 0 ? (
-                <div className="space-y-4 pt-2">
-                  {summary.draft.sections.map((sec) => {
-                    const cleanedItems: string[] = [];
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
+          <div className="space-y-6">
+            {/* Clinical impression */}
+            <Card>
+              <CardHeader
+                title="Clinical impression & care plan"
+                description="Deterministic synthesis from complaints, timeline events and documents."
+                icon="file-text"
+                action={
+                  <Link
+                    href={`/clinician/${patient.id}/summary`}
+                    className="text-xs font-medium text-accent hover:underline"
+                  >
+                    Open summary
+                  </Link>
+                }
+              />
+              <div className="space-y-4 p-5">
+                {summary?.draft?.sections && summary.draft.sections.length > 0 ? (
+                  summary.draft.sections.map((sec) => {
+                    const items: string[] = [];
                     const seen = new Set<string>();
                     for (const it of sec.items) {
                       const fmt = formatClinicalSummaryItem(it.text);
                       if (!fmt) continue;
-                      const key = fmt.toLowerCase();
-                      if (seen.has(key)) continue;
-                      seen.add(key);
-                      cleanedItems.push(fmt);
+                      const k = fmt.toLowerCase();
+                      if (seen.has(k)) continue;
+                      seen.add(k);
+                      items.push(fmt);
                     }
-                    if (cleanedItems.length === 0) return null;
-
+                    if (items.length === 0) return null;
                     return (
-                      <div
-                        key={sec.key}
-                        className="p-4 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2.5"
-                      >
-                        <div className="flex items-center justify-between">
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
+                      <div key={sec.key}>
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
                             {sec.title}
                           </h3>
-                          <span className="text-[10px] font-mono text-slate-400">
-                            {cleanedItems.length} {cleanedItems.length === 1 ? "entry" : "entries"}
+                          <span className="text-[11px] text-ink-subtle num">
+                            {items.length} {items.length === 1 ? "entry" : "entries"}
                           </span>
                         </div>
-                        <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
-                          {cleanedItems.map((itemText, idx) => (
-                            <li key={idx} className="flex items-start gap-2">
-                              <span className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-1.5 shrink-0" />
-                              <span className="leading-relaxed">{itemText}</span>
+                        <ul className="space-y-1 rounded-lg border border-line bg-surface-muted/40 px-3.5 py-2.5">
+                          {items.map((text, i) => (
+                            <li key={i} className="flex gap-2 text-[13px] leading-5 text-ink">
+                              <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-accent" />
+                              {text}
                             </li>
                           ))}
                         </ul>
                       </div>
                     );
-                  })}
-                </div>
-              ) : (
-                <div className="p-8 text-center text-xs text-slate-400 rounded-2xl bg-slate-50 dark:bg-slate-950">
-                  No clinical summary draft generated yet. Click "Run AI Note Generator" above.
-                </div>
-              )}
-            </div>
-
-            {/* Active Medications & Dosage Safety */}
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                    Active Medications & Dosing Profile
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Cross-referenced brand-to-generic resolution with typical dosage verification.
-                  </p>
-                </div>
-                <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
-                  {medications.length} Active
-                </span>
+                  })
+                ) : (
+                  <EmptyState
+                    icon="file-text"
+                    title="No summary draft yet"
+                    description="Generate an AI clinical note to see the clinical impression here."
+                    action={
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        icon="sparkle"
+                        loading={generatingAi}
+                        onClick={handleGenerateAi}
+                      >
+                        Run AI Note
+                      </Button>
+                    }
+                  />
+                )}
               </div>
+            </Card>
 
+            {/* Active medications */}
+            <Card className="overflow-hidden">
+              <CardHeader
+                title="Active medications"
+                description="Deduplicated across timeline and prescriptions."
+                icon="pill"
+                action={<Badge mono>{medications.length}</Badge>}
+              />
               {medications.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-400 rounded-2xl bg-slate-50 dark:bg-slate-950">
-                  No medications extracted for this patient.
+                <div className="p-5">
+                  <EmptyState icon="pill" title="No medications recorded" />
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
+                  <table className="table-base min-w-[620px]">
                     <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400 uppercase tracking-wider">
-                        <th className="pb-3 font-semibold">Drug / Brand</th>
-                        <th className="pb-3 font-semibold">Generic (INN)</th>
-                        <th className="pb-3 font-semibold">Dose</th>
-                        <th className="pb-3 font-semibold">Frequency</th>
-                        <th className="pb-3 font-semibold">Drug Class</th>
-                        <th className="pb-3 font-semibold">Safety</th>
+                      <tr>
+                        <th>Medication</th>
+                        <th>Dose</th>
+                        <th>Frequency</th>
+                        <th>Class</th>
+                        <th>Safety</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    <tbody>
                       {medications.map((m) => (
-                        <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                          <td className="py-3 font-bold text-slate-900 dark:text-white">
-                            {m.brand}
+                        <tr key={m.id}>
+                          <td>
+                            <div className="text-[13px] font-semibold text-ink">{m.generic}</div>
+                            {m.brand && m.brand !== m.generic && (
+                              <div className="text-[11px] text-ink-subtle">{m.brand}</div>
+                            )}
                           </td>
-                          <td className="py-3 font-mono text-slate-600 dark:text-slate-300">
-                            {m.generic}
+                          <td className="font-mono text-xs text-ink-muted">{m.dose}</td>
+                          <td>
+                            <Badge mono>{m.frequency}</Badge>
                           </td>
-                          <td className="py-3 font-mono font-semibold text-blue-600 dark:text-blue-400">
-                            {m.dose}
-                          </td>
-                          <td className="py-3 uppercase font-mono text-slate-500">
-                            {m.frequency}
-                          </td>
-                          <td className="py-3 text-slate-500 capitalize">
-                            {m.drugClass}
-                          </td>
-                          <td className="py-3">
+                          <td className="text-xs text-ink-muted capitalize">{m.drugClass}</td>
+                          <td>
                             {m.suspicious ? (
-                              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 font-semibold text-[10px]">
-                                Verify Dose
-                              </span>
+                              <Badge tone="warning">Check dose</Badge>
                             ) : (
-                              <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-semibold text-[10px]">
-                                Verified
-                              </span>
+                              <Badge tone="success">OK</Badge>
                             )}
                           </td>
                         </tr>
@@ -610,163 +542,218 @@ export default function ClinicianPatient360Page({
                   </table>
                 </div>
               )}
-            </div>
-          </div>
+            </Card>
 
-          {/* Right Column (1 Col wide): Vitals, Documents, & Recent Timeline */}
-          <div className="space-y-6">
-            {/* Lab & Vitals Observations */}
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Biomarkers & Vitals
-                </h3>
-                <span className="text-[11px] font-mono text-slate-400">
-                  {labAndVitals.length} recorded
-                </span>
-              </div>
-
-              {labAndVitals.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">
-                  No vital signs or lab facts recorded.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {labAndVitals.slice(0, 6).map((l) => (
-                    <div
-                      key={l.id}
-                      className="p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-between gap-3"
-                    >
-                      <div>
-                        <div className="font-semibold text-xs text-slate-900 dark:text-white">
-                          {l.label}
+            {/* Biomarkers & vitals list */}
+            <Card>
+              <CardHeader
+                title="Biomarkers & vitals"
+                icon="heart"
+                action={
+                  <span className="text-[11px] text-ink-subtle num">
+                    {labAndVitals.length} measurements
+                  </span>
+                }
+              />
+              <div className="p-5">
+                {labAndVitals.length === 0 ? (
+                  <EmptyState icon="heart" title="No vital signs or lab facts recorded" />
+                ) : (
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {labAndVitals.map((l) => (
+                      <div
+                        key={l.id}
+                        className="rounded-lg border border-line bg-surface-muted/40 px-3.5 py-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs text-ink-muted">{l.label}</span>
+                          {l.flag === "abnormal" && <Badge tone="warning">Abnormal</Badge>}
                         </div>
-                        <div className="text-[10px] text-slate-400">{l.date}</div>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-xs font-bold font-mono text-slate-900 dark:text-white">
+                        <div className="mt-1 font-mono text-sm font-semibold text-ink">
                           {l.value}
                         </div>
-                        <span
-                          className={`text-[9px] uppercase font-bold px-1.5 py-0.5 rounded ${
-                            l.flag === "abnormal"
-                              ? "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
-                              : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                          }`}
-                        >
-                          {l.flag}
-                        </span>
+                        <div className="mt-0.5 text-[11px] text-ink-subtle">{l.date}</div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Document Gallery */}
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Processed Clinical Documents
-                </h3>
-                <Link
-                  href={`/clinician/${patient.id}/documents`}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  Review All →
-                </Link>
+                    ))}
+                  </div>
+                )}
               </div>
+            </Card>
 
-              {uniqueDocuments.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">
-                  No clinical documents on file.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {uniqueDocuments.map(({ doc: d, count }) => (
-                    <div
-                      key={d.id}
-                      className="p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex items-start gap-2.5"
-                    >
-                      <span className="text-base mt-0.5">📄</span>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {d.filename}
-                        </div>
-                        <div className="text-[10px] text-slate-400 flex items-center gap-2 mt-0.5 flex-wrap">
-                          <span>{d.document_type || "Document"}</span>
-                          <span>•</span>
-                          <span>{Math.round(d.size_bytes / 1024)} KB</span>
-                          {count > 1 && (
-                            <span className="px-1.5 py-0.2 rounded bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 font-mono text-[9px] font-bold">
-                              {count} versions
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      {d.needs_review ? (
-                        <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                          Review
-                        </span>
-                      ) : (
-                        <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                          Verified
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Recent Timeline Stream */}
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Recent Chronological Activity
-                </h3>
-                <Link
-                  href={`/clinician/${patient.id}/timeline`}
-                  className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  Full Timeline →
-                </Link>
-              </div>
-
-              <div className="space-y-2">
-                {timeline.slice(0, 5).map((e) => {
-                  const formattedLabel = formatTimelineLabel(e.label);
-                  const formattedValue = formatTimelineValue(e.value);
-                  return (
-                    <div
-                      key={e.id}
-                      className="p-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 text-xs space-y-1"
-                    >
-                      <div className="flex items-center justify-between text-[10px] text-slate-400 mb-0.5">
-                        <span className="uppercase font-mono font-semibold px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+            {/* Recent timeline */}
+            <Card>
+              <CardHeader
+                title="Recent activity"
+                icon="activity"
+                action={
+                  <Link
+                    href={`/clinician/${patient.id}/timeline`}
+                    className="text-xs font-medium text-accent hover:underline"
+                  >
+                    Full timeline
+                  </Link>
+                }
+              />
+              <div className="p-5">
+                {timeline.length === 0 ? (
+                  <EmptyState icon="activity" title="No timeline events yet" />
+                ) : (
+                  <div className="divide-y divide-line">
+                    {timeline.slice(0, 6).map((e) => (
+                      <div key={e.id} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0">
+                        <Badge tone={eventTone(e.kind) as any}>
                           {e.kind.replace(/_/g, " ")}
+                        </Badge>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] text-ink">
+                            <span className="font-medium">{formatEventLabel(e.label)}:</span>{" "}
+                            <span className="text-ink-muted">
+                              {formatEventValue(e.value)}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="shrink-0 text-[11px] text-ink-subtle num">
+                          {e.event_date ? new Date(e.event_date).toLocaleDateString() : "Recent"}
                         </span>
-                        <span>{e.event_date ? new Date(e.event_date).toLocaleDateString() : "Recent"}</span>
                       </div>
-                      <div className="font-semibold text-slate-800 dark:text-slate-200">
-                        {formattedLabel}: <span className="font-normal text-slate-600 dark:text-slate-400">{formattedValue}</span>
-                      </div>
-                    </div>
-                  );
-                })}
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
+            </Card>
+          </div>
+
+          {/* Right rail */}
+          <div className="space-y-6">
+            <Card>
+              <CardHeader title="Patient snapshot" icon="user" />
+              <div className="space-y-3 p-5 text-xs">
+                <div className="flex justify-between gap-3">
+                  <span className="text-ink-muted">Synthetic ID</span>
+                  <span className="font-mono font-medium text-ink">{patient.synthetic_id}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-ink-muted">Language</span>
+                  <Badge mono>{patient.preferred_language?.toUpperCase()}</Badge>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-ink-muted">Gender</span>
+                  <span className="font-medium capitalize text-ink">{demographics.gender}</span>
+                </div>
+                {demographics.dob && (
+                  <div className="flex justify-between gap-3">
+                    <span className="text-ink-muted">Date of birth</span>
+                    <span className="font-medium text-ink">{demographics.dob}</span>
+                  </div>
+                )}
+                <div className="flex justify-between gap-3">
+                  <span className="text-ink-muted">Timeline events</span>
+                  <span className="font-medium text-ink num">{timeline.length}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-ink-muted">Documents</span>
+                  <span className="font-medium text-ink num">{documents.length}</span>
+                </div>
+              </div>
+            </Card>
+
+            <Card>
+              <CardHeader
+                title="Documents"
+                icon="folder"
+                action={
+                  <Link
+                    href={`/clinician/${patient.id}/documents`}
+                    className="text-xs font-medium text-accent hover:underline"
+                  >
+                    Manage
+                  </Link>
+                }
+              />
+              <div className="p-3">
+                {uniqueDocuments.length === 0 ? (
+                  <p className="px-2 py-4 text-xs text-ink-muted">
+                    No documents on file.
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    {uniqueDocuments.slice(0, 5).map(({ doc, count }) => (
+                      <div
+                        key={doc.id}
+                        className="flex items-center gap-2.5 rounded-lg px-2 py-2 hover:bg-surface-muted"
+                      >
+                        <Icon name="file-text" className="w-3.5 h-3.5 shrink-0 text-ink-subtle" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-ink">
+                            {doc.filename}
+                          </div>
+                          <div className="text-[11px] text-ink-subtle capitalize">
+                            {doc.document_type?.replace(/_/g, " ")} · {doc.language}
+                            {count > 1 ? ` · ${count} versions` : ""}
+                          </div>
+                        </div>
+                        {doc.needs_review && <Badge tone="warning">Review</Badge>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Card>
+
+            <Card>
+              <div className="space-y-2 p-4">
+                <ButtonLink
+                  href={`/clinician/${patient.id}/summary`}
+                  variant="secondary"
+                  className="w-full justify-start"
+                  icon="file-text"
+                >
+                  Clinical Summary & CDS
+                </ButtonLink>
+                <ButtonLink
+                  href={`/clinician/${patient.id}/timeline`}
+                  variant="secondary"
+                  className="w-full justify-start"
+                  icon="activity"
+                >
+                  Patient Timeline
+                </ButtonLink>
+                <ButtonLink
+                  href={`/clinician/${patient.id}/documents`}
+                  variant="secondary"
+                  className="w-full justify-start"
+                  icon="folder"
+                >
+                  Document OCR Review
+                </ButtonLink>
+                <ButtonLink
+                  href={`/clinician/${patient.id}/orchestrate`}
+                  variant="secondary"
+                  className="w-full justify-start"
+                  icon="play"
+                >
+                  Pipeline Orchestrator
+                </ButtonLink>
+                <Button
+                  variant="primary"
+                  className="w-full justify-center"
+                  icon="pill"
+                  onClick={() => setShowPrescriptionModal(true)}
+                >
+                  Write Prescription
+                </Button>
+              </div>
+            </Card>
           </div>
         </div>
       </div>
 
       <PrescriptionModal
-        patientId={patient?.id || activePatientId}
+        patientId={patient.id}
         isOpen={showPrescriptionModal}
         onClose={() => setShowPrescriptionModal(false)}
         onPrescriptionSaved={() => window.location.reload()}
       />
-    </main>
+    </ClinicalShell>
   );
 }
-

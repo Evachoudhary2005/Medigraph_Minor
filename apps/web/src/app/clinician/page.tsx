@@ -1,8 +1,20 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { AuthUser, getUser, logout } from "@/lib/auth";
+import ClinicalShell from "@/components/clinical/ClinicalShell";
+import Icon from "@/components/ui/Icon";
+import {
+  Badge,
+  ButtonLink,
+  Card,
+  CardHeader,
+  EmptyState,
+  ErrorBanner,
+  LoadingState,
+  PageHeader,
+  SearchInput,
+  StatCard,
+} from "@/components/ui";
 
 type PatientStats = {
   id: string;
@@ -40,9 +52,17 @@ type AuditEntry = {
   created_at: string;
 };
 
+function timeAgo(iso: string) {
+  const t = new Date(iso).getTime();
+  if (isNaN(t)) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (sec < 60) return "just now";
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}
+
 export default function ClinicalDashboard() {
-  const router = useRouter();
-  const [user, setUser] = useState<AuthUser | null>(null);
   const [patients, setPatients] = useState<PatientStats[]>([]);
   const [aiQueue, setAiQueue] = useState<AiDraft[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
@@ -50,39 +70,27 @@ export default function ClinicalDashboard() {
   const [err, setErr] = useState<string | null>(null);
   const [search, setSearch] = useState("");
 
-  // RBAC guard: only clinician + admin may access the clinical dashboard
-  useEffect(() => {
-    const current = getUser();
-    if (!current) {
-      router.replace("/login");
-      return;
+  async function load() {
+    setLoading(true);
+    setErr(null);
+    try {
+      const [pRes, aRes, lRes] = await Promise.all([
+        fetch("/api/v1/patients/stats").then((r) => (r.ok ? r.json() : [])),
+        fetch("/api/v1/ai/queue").then((r) => (r.ok ? r.json() : [])),
+        fetch("/api/v1/consents/audit?limit=10").then((r) => (r.ok ? r.json() : [])),
+      ]);
+      setPatients(Array.isArray(pRes) ? pRes : []);
+      setAiQueue(Array.isArray(aRes) ? aRes : []);
+      setAudit(Array.isArray(lRes) ? lRes : []);
+    } catch {
+      setErr("Could not connect to the local clinic API. Make sure the backend is running.");
+    } finally {
+      setLoading(false);
     }
-    if (current.role === "patient") {
-      router.replace(current.patient_id ? `/patient/${current.patient_id}` : "/patient");
-      return;
-    }
-    setUser(current);
-  }, [router]);
+  }
 
   useEffect(() => {
-    (async () => {
-      setLoading(true);
-      setErr(null);
-      try {
-        const [pRes, aRes, lRes] = await Promise.all([
-          fetch("/api/v1/patients/stats").then((r) => (r.ok ? r.json() : [])),
-          fetch("/api/v1/ai/queue").then((r) => (r.ok ? r.json() : [])),
-          fetch("/api/v1/consents/audit?limit=10").then((r) => (r.ok ? r.json() : [])),
-        ]);
-        setPatients(Array.isArray(pRes) ? pRes : []);
-        setAiQueue(Array.isArray(aRes) ? aRes : []);
-        setAudit(Array.isArray(lRes) ? lRes : []);
-      } catch (e: any) {
-        setErr("Could not connect to local clinic API. Make sure run.bat is running.");
-      } finally {
-        setLoading(false);
-      }
-    })();
+    load();
   }, []);
 
   const totals = useMemo(() => {
@@ -90,10 +98,9 @@ export default function ClinicalDashboard() {
       (acc, p) => ({
         patients: acc.patients + 1,
         documents: acc.documents + (p.stats?.documents || 0),
-        events: acc.events + (p.stats?.timeline_events || 0),
         needs_review: acc.needs_review + (p.stats?.needs_review || 0),
       }),
-      { patients: 0, documents: 0, events: 0, needs_review: 0 }
+      { patients: 0, documents: 0, needs_review: 0 }
     );
   }, [patients]);
 
@@ -113,382 +120,256 @@ export default function ClinicalDashboard() {
     );
   }, [patients, search]);
 
-  const isAdmin = user?.role === "admin";
-
   return (
-    <main className="min-h-screen bg-slate-50 dark:bg-[#070b18] text-slate-900 dark:text-slate-100 pb-20">
-      {/* Ambient background glow */}
-      <div
-        aria-hidden
-        className="pointer-events-none fixed inset-x-0 top-0 h-96 opacity-50 dark:opacity-30"
-        style={{
-          background:
-            "radial-gradient(60% 60% at 50% 0%, rgba(37,99,235,0.15), rgba(79,70,229,0.06), transparent 75%)",
-        }}
-      />
+    <ClinicalShell active="patients">
+      <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8 space-y-6">
+        <PageHeader
+          title="Patients"
+          description="Clinical records, AI summaries and document review in one workspace."
+          actions={
+            <ButtonLink href="/intake" variant="primary" icon="plus">
+              New Intake
+            </ButtonLink>
+          }
+        />
 
-      {/* Top Bar */}
-      <div className="relative border-b border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4 flex-wrap">
-          <div className="flex items-center gap-3">
-            <span className="w-10 h-10 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-purple-600 text-white flex items-center justify-center font-bold text-lg shadow-md shadow-blue-500/25">
-              🩺
-            </span>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-                  MediGraph Doctor / Clinical Dashboard
-                </h1>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  Live
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Patient records, AI clinical notes, OPD operations and audit — all in one place.
-              </p>
-            </div>
-          </div>
+        {err && <ErrorBanner message={err} onRetry={load} />}
 
-          <div className="flex items-center gap-2">
-            {user && (
-              <span className="px-3 py-1.5 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-xs font-semibold flex items-center gap-1.5">
-                <span>{isAdmin ? "🏥" : "🩺"}</span>
-                {isAdmin ? "Clinic Staff / Admin" : user.full_name || "Doctor"}
-              </span>
-            )}
-            <Link
-              href="/intake"
-              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
-            >
-              + New Intake
-            </Link>
-            <button
-              type="button"
-              onClick={logout}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:border-rose-300 dark:hover:border-rose-800 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              Sign Out
-            </button>
-          </div>
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <StatCard
+            label="Registered patients"
+            value={totals.patients}
+            hint="Active local records"
+            icon="users"
+          />
+          <StatCard
+            label="Pending AI summaries"
+            value={pendingAi.length}
+            hint="Awaiting clinician sign-off"
+            tone="accent"
+            icon="brain"
+          />
+          <StatCard
+            label="Documents indexed"
+            value={totals.documents}
+            hint="OCR extracted on-premises"
+            icon="file-text"
+          />
+          <StatCard
+            label="Needs review"
+            value={totals.needs_review}
+            hint="Timeline facts to verify"
+            tone={totals.needs_review > 0 ? "warning" : "default"}
+            icon="alert-triangle"
+          />
         </div>
-      </div>
 
-      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 pt-8 space-y-8">
-        {err && (
-          <div className="p-4 rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 text-xs font-medium text-rose-800 dark:text-rose-200 flex items-center justify-between gap-4">
-            <span>{err}</span>
-            <button
-              onClick={() => window.location.reload()}
-              className="px-3 py-1 rounded-lg bg-rose-600 text-white font-semibold text-xs"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        {/* Operational Statistics Strip */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-              Registered Patients
-            </span>
-            <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
-              {totals.patients} <span className="text-xs font-normal text-slate-500">Records</span>
-            </div>
-            <p className="mt-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-              Local SQLite OPD register
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-              AI Summaries Pending
-            </span>
-            <div className="mt-2 text-2xl font-bold text-purple-600 dark:text-purple-400">
-              {pendingAi.length} <span className="text-xs font-normal text-slate-500">Awaiting sign-off</span>
-            </div>
-            <p className="mt-1 text-[11px] text-slate-500 font-medium">
-              In Doctor Review Queue
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-              Clinical Documents
-            </span>
-            <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
-              {totals.documents} <span className="text-xs font-normal text-slate-500">Indexed files</span>
-            </div>
-            <p className="mt-1 text-[11px] text-slate-500 font-medium">
-              OCR text extracted locally
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-              Needs Review
-            </span>
-            <div className="mt-2 text-2xl font-bold text-amber-600 dark:text-amber-400">
-              {totals.needs_review} <span className="text-xs font-normal text-slate-500">Items</span>
-            </div>
-            <p className="mt-1 text-[11px] text-slate-500 font-medium">
-              Timeline facts awaiting verification
-            </p>
-          </div>
-        </section>
-
-        {/* Main 2-column section */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Left: Patient Directory */}
-          <div className="lg:col-span-2 space-y-4">
-            <div className="flex items-center justify-between gap-4 flex-wrap">
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
+          {/* Patient directory */}
+          <Card className="overflow-hidden">
+            <div className="flex flex-col gap-3 border-b border-line px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Patient Records Directory
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Select a patient to open their clinical chart, or download summary / Rx PDFs.
+                <h2 className="text-sm font-semibold text-ink">Patient directory</h2>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  Select a patient to open their chart.
                 </p>
               </div>
-
-              <div className="relative">
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Filter by ID (e.g. SYN-0001)..."
-                  className="w-56 pl-3 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Search ID or language..."
+                className="sm:w-64"
+              />
             </div>
 
             {loading ? (
-              <div className="py-16 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
-                <span className="w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-                Loading patient records...
-              </div>
+              <LoadingState label="Loading patient records..." />
             ) : filteredPatients.length === 0 ? (
-              <div className="rounded-3xl border border-dashed border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center text-slate-400 text-xs">
-                No patients matched your search.
+              <div className="p-5">
+                <EmptyState
+                  icon="users"
+                  title={search ? "No matching patients" : "No patients yet"}
+                  description={
+                    search
+                      ? "Try a different synthetic ID or language."
+                      : "Register a patient through the intake flow to see them here."
+                  }
+                  action={
+                    !search && (
+                      <ButtonLink href="/intake" variant="primary" size="sm" icon="plus">
+                        Start intake
+                      </ButtonLink>
+                    )
+                  }
+                />
               </div>
             ) : (
-              <div className="space-y-2.5">
-                {filteredPatients.map((p) => {
-                  const chartTarget = encodeURIComponent(p.synthetic_id || p.id);
-                  return (
-                    <div
-                      key={p.id}
-                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex items-center justify-between gap-4 flex-wrap"
-                    >
-                      <Link
-                        href={`/clinician/${chartTarget}`}
-                        className="flex items-center gap-3 flex-1 min-w-[200px] group"
-                      >
-                        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center text-xs font-bold shadow-sm">
-                          {(p.synthetic_id || "PT").slice(-2)}
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400">
-                              {p.synthetic_id}
-                            </span>
-                            <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-semibold">
-                              {p.preferred_language}
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-2">
-                            <span>ID: {p.id.slice(0, 8)}...</span>
-                            <span>•</span>
-                            <span>{p.stats?.timeline_events || 0} Events</span>
-                            <span>•</span>
-                            <span>{p.stats?.documents || 0} Docs</span>
-                            {(p.stats?.needs_review || 0) > 0 && (
-                              <>
-                                <span>•</span>
-                                <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                                  {p.stats.needs_review} to review
+              <div className="overflow-x-auto">
+                <table className="table-base min-w-[720px]">
+                  <thead>
+                    <tr>
+                      <th>Patient</th>
+                      <th>Language</th>
+                      <th className="text-right">Events</th>
+                      <th className="text-right">Docs</th>
+                      <th>Review</th>
+                      <th className="text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredPatients.map((p) => {
+                      const target = encodeURIComponent(p.synthetic_id || p.id);
+                      const needs = p.stats?.needs_review || 0;
+                      return (
+                        <tr key={p.id} className="group">
+                          <td>
+                            <Link
+                              href={`/clinician/${target}`}
+                              className="flex items-center gap-3"
+                            >
+                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-[11px] font-semibold text-accent">
+                                {(p.synthetic_id || "PT").replace(/^SYN-/, "").slice(-2).toUpperCase()}
+                              </span>
+                              <span>
+                                <span className="block text-[13px] font-semibold text-ink group-hover:text-accent">
+                                  {p.synthetic_id}
                                 </span>
-                              </>
+                                <span className="block font-mono text-[11px] text-ink-subtle">
+                                  {p.id.slice(0, 8)}…
+                                </span>
+                              </span>
+                            </Link>
+                          </td>
+                          <td>
+                            <Badge mono>{p.preferred_language?.toUpperCase() || "EN"}</Badge>
+                          </td>
+                          <td className="num text-right text-[13px] text-ink-muted">
+                            {p.stats?.timeline_events || 0}
+                          </td>
+                          <td className="num text-right text-[13px] text-ink-muted">
+                            {p.stats?.documents || 0}
+                          </td>
+                          <td>
+                            {needs > 0 ? (
+                              <Badge tone="warning">{needs} to review</Badge>
+                            ) : (
+                              <Badge tone="success">
+                                <Icon name="check" className="w-3 h-3" /> Clear
+                              </Badge>
                             )}
+                          </td>
+                          <td>
+                            <div className="flex items-center justify-end gap-1">
+                              <Link
+                                href={`/clinician/${target}`}
+                                className="inline-flex h-7 items-center gap-1 rounded-md bg-accent px-2.5 text-xs font-medium text-white transition-colors hover:bg-accent-hover"
+                              >
+                                Open
+                                <Icon name="chevron-right" className="w-3 h-3" />
+                              </Link>
+                              <a
+                                href={`/api/v1/summary/${p.id}/pdf`}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Summary PDF"
+                                aria-label={`Summary PDF for ${p.synthetic_id}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                              >
+                                <Icon name="file-text" className="w-3.5 h-3.5" />
+                              </a>
+                              <a
+                                href={`/api/v1/patients/${p.id}/prescription/pdf`}
+                                download
+                                title="Prescription PDF"
+                                aria-label={`Prescription PDF for ${p.synthetic_id}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-line text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                              >
+                                <Icon name="download" className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          {/* Right rail */}
+          <div className="space-y-6">
+            <Card>
+              <CardHeader
+                title="AI review queue"
+                icon="brain"
+                action={
+                  <Link
+                    href="/clinician/ai-review"
+                    className="text-xs font-medium text-accent hover:underline"
+                  >
+                    View all
+                  </Link>
+                }
+              />
+              <div className="p-3">
+                {pendingAi.length === 0 ? (
+                  <p className="px-2 py-4 text-xs text-ink-muted">
+                    No AI drafts awaiting sign-off.
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    {pendingAi.slice(0, 5).map((d) => (
+                      <Link
+                        key={d.draft_id}
+                        href="/clinician/ai-review"
+                        className="flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 transition-colors hover:bg-surface-muted"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium text-ink">
+                            {d.synthetic_id}
+                          </div>
+                          <div className="text-[11px] text-ink-subtle">
+                            Draft v{d.version} · {timeAgo(d.generated_at)}
                           </div>
                         </div>
+                        <Icon name="chevron-right" className="w-4 h-4 shrink-0 text-ink-subtle" />
                       </Link>
-
-                      <div className="flex items-center gap-2">
-                        <Link
-                          href={`/clinician/${chartTarget}`}
-                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors"
-                        >
-                          Open Chart →
-                        </Link>
-                        <a
-                          href={`/api/v1/summary/${p.id}/pdf`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-xs font-semibold transition-colors"
-                          title="Download Discharge & Clinical Summary PDF"
-                        >
-                          Summary PDF
-                        </a>
-                        <a
-                          href={`/api/v1/patients/${p.id}/prescription/pdf`}
-                          download
-                          className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-xs font-semibold transition-colors"
-                          title="Download Prescription PDF"
-                        >
-                          Rx PDF
-                        </a>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Right Column: Queue, Admin, System Status & Audit */}
-          <div className="space-y-6">
-            {/* AI Review Queue */}
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>🧠</span> AI Review Queue
-                </h3>
-                <Link
-                  href="/clinician/ai-review"
-                  className="text-xs text-blue-600 dark:text-blue-400 font-semibold hover:underline"
-                >
-                  Open Queue →
-                </Link>
-              </div>
-              {pendingAi.length === 0 ? (
-                <p className="text-xs text-slate-400">
-                  No AI drafts awaiting sign-off.
-                </p>
-              ) : (
-                <div className="space-y-2 text-xs">
-                  {pendingAi.slice(0, 5).map((d) => (
-                    <Link
-                      key={d.draft_id}
-                      href="/clinician/ai-review"
-                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 hover:border-blue-400 transition-colors"
-                    >
-                      <div>
-                        <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          {d.synthetic_id}
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          Draft v{d.version} • {new Date(d.generated_at).toLocaleString()}
-                        </div>
-                      </div>
-                      <span className="px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-[10px] font-semibold">
-                        {d.status.replace(/_/g, " ")}
-                      </span>
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Admin Tools (role-gated) */}
-            {isAdmin && (
-              <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-3">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>⚙️</span> Admin Tools
-                </h3>
-                <div className="grid grid-cols-2 gap-2">
-                  <Link
-                    href="/admin/users"
-                    className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/40 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
-                  >
-                    👥 User Admin
-                  </Link>
-                  <Link
-                    href="/admin/audit"
-                    className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 hover:bg-blue-50 dark:hover:bg-blue-950/40 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
-                  >
-                    📜 Audit Log
-                  </Link>
-                </div>
-              </div>
-            )}
-
-            {/* System Status Panel */}
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-4">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span>🖥️</span> Clinical Engine Status
-              </h3>
-              <div className="space-y-2.5 text-xs">
-                <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-slate-500">Database Engine</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                    SQLite (Local medigraph.db) 🟢
-                  </span>
-                </div>
-                <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-slate-500">Data Sovereignty</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                    100% On-Premises
-                  </span>
-                </div>
-                <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-slate-500">Compliance</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                    DPDP Act 2023
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-500">Clinical Documents</span>
-                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                    {totals.documents} indexed
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Recent Audit Log Stream */}
-            <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Recent Activity Trail
-                </h3>
-                {isAdmin && (
-                  <Link
-                    href="/admin/audit"
-                    className="text-xs text-blue-600 dark:text-blue-400 font-semibold hover:underline"
-                  >
-                    Full Log →
-                  </Link>
+                    ))}
+                  </div>
                 )}
               </div>
+            </Card>
 
-              {audit.length === 0 ? (
-                <p className="text-xs text-slate-400">No actions recorded yet.</p>
-              ) : (
-                <div className="space-y-2 text-xs">
-                  {audit.slice(0, 5).map((a) => (
-                    <div
-                      key={a.id}
-                      className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 flex items-start gap-2"
-                    >
-                      <span className="font-mono text-blue-500 font-bold">•</span>
-                      <div className="flex-1 min-w-0">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                          {a.action}
-                        </div>
-                        <div className="text-[10px] text-slate-400">
-                          {a.actor} • {new Date(a.created_at).toLocaleTimeString()}
+            <Card>
+              <CardHeader title="Recent activity" icon="history" />
+              <div className="p-3">
+                {audit.length === 0 ? (
+                  <p className="px-2 py-4 text-xs text-ink-muted">
+                    No activity recorded yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {audit.slice(0, 6).map((a) => (
+                      <div key={a.id} className="flex gap-2.5 px-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-line-strong" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-medium text-ink">
+                            {a.action}
+                          </div>
+                          <div className="text-[11px] text-ink-subtle">
+                            {a.actor} · {timeAgo(a.created_at)}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Card>
           </div>
         </div>
       </div>
-    </main>
+    </ClinicalShell>
   );
 }

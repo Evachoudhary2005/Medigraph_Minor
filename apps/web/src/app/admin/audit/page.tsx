@@ -1,6 +1,17 @@
 "use client";
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import ClinicalShell from "@/components/clinical/ClinicalShell";
+import Icon from "@/components/ui/Icon";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  ErrorBanner,
+  LoadingState,
+  PageHeader,
+  cx,
+} from "@/components/ui";
 
 type Entry = {
   id: string;
@@ -64,112 +75,215 @@ export default function AuditLogPage() {
     }
   }
 
-  useEffect(() => { load(); }, [page, pageSize, actionFilter]);
+  useEffect(() => {
+    load();
+  }, [page, pageSize, actionFilter]);
 
   function toggle(id: string) {
-    setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
+    setExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
   }
 
   return (
-    <main className="max-w-5xl mx-auto p-8">
-      <Link href="/admin/users" className="text-sm text-blue-600 hover:underline">
-        User management
-      </Link>
-      <h1 className="mt-2 text-2xl font-semibold">Audit log</h1>
-      <p className="mt-1 text-sm text-slate-600">
-        Every action is recorded with actor, resource, and details. Read-only.
-      </p>
+    <ClinicalShell active="admin-audit">
+      <main className="mx-auto max-w-[1400px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        <PageHeader
+          title="Audit log"
+          description="Every action is recorded with actor, resource, and details. Read-only."
+          actions={
+            <Button icon="refresh" onClick={load} loading={loading}>
+              Refresh
+            </Button>
+          }
+        />
 
-      <div className="mt-4 flex flex-wrap items-center gap-3 text-sm">
-        <label className="flex items-center gap-2">
-          <span className="text-slate-600">Action</span>
-          <select value={actionFilter}
-                  onChange={e => { setActionFilter(e.target.value); setPage(1); }}
-                  className="border border-slate-300 rounded px-2 py-1 text-sm">
-            {ACTION_FILTERS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
-          </select>
-        </label>
+        {err && <ErrorBanner message={err} onRetry={load} />}
 
-        <label className="flex items-center gap-2">
-          <span className="text-slate-600">Page size</span>
-          <select value={pageSize}
-                  onChange={e => { setPageSize(Number(e.target.value)); setPage(1); }}
-                  className="border border-slate-300 rounded px-2 py-1 text-sm">
-            <option value={10}>10</option>
-            <option value={20}>20</option>
-            <option value={50}>50</option>
-            <option value={100}>100</option>
-          </select>
-        </label>
+        <Card className="overflow-hidden">
+          <div className="flex flex-col gap-3 border-b border-line px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Recorded events</h2>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                {data
+                  ? `${data.total} entries · page ${data.page} of ${Math.max(
+                      1,
+                      data.total_pages
+                    )}`
+                  : "Loading recorded events..."}
+              </p>
+            </div>
 
-        <button onClick={load}
-                className="px-3 py-1 text-xs rounded border border-slate-300 hover:bg-slate-50">
-          Refresh
-        </button>
-      </div>
-
-      {err && <p className="mt-4 text-red-600">{err}</p>}
-      {loading && <p className="mt-4 text-slate-500">Loading...</p>}
-
-      {data && (
-        <>
-          <div className="mt-4 text-xs text-slate-500">
-            {data.total} entries - page {data.page} of {data.total_pages}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <label className="text-[11px] font-medium text-ink-muted" htmlFor="audit-action">
+                  Action
+                </label>
+                <select
+                  id="audit-action"
+                  value={actionFilter}
+                  onChange={(e) => {
+                    setActionFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="select h-8 w-36 py-1 text-xs"
+                >
+                  {ACTION_FILTERS.map((f) => (
+                    <option key={f.value} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-[11px] font-medium text-ink-muted" htmlFor="audit-page-size">
+                  Page size
+                </label>
+                <select
+                  id="audit-page-size"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="select h-8 w-20 py-1 text-xs"
+                >
+                  <option value={10}>10</option>
+                  <option value={20}>20</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </div>
+            </div>
           </div>
 
-          <ul className="mt-3 divide-y divide-slate-200 border border-slate-200 rounded bg-white">
-            {data.entries.map(e => (
-              <li key={e.id} className="p-3 text-sm">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-slate-100">
-                        {e.action}
-                      </span>
-                      <span className="text-xs text-slate-500">by {e.actor}</span>
-                    </div>
-                    <div className="text-xs text-slate-500 mt-1">
-                      {new Date(e.created_at).toLocaleString()}
-                      {e.resource_type && (
-                        <> - {e.resource_type}
-                          {e.resource_id && "/" + e.resource_id.slice(0, 8)}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <button onClick={() => toggle(e.id)}
-                          className="text-xs text-blue-600 hover:underline">
-                    {expanded[e.id] ? "hide" : "details"}
-                  </button>
-                </div>
-                {expanded[e.id] && (
-                  <pre className="mt-2 text-[10px] bg-slate-50 rounded p-2 overflow-auto">
-                    {JSON.stringify(e.details, null, 2)}
-                  </pre>
-                )}
-              </li>
-            ))}
-          </ul>
+          {loading && !data ? (
+            <LoadingState label="Loading audit entries..." />
+          ) : data && data.entries.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                icon="history"
+                title="No entries match this filter"
+                description="Try selecting a different action category or refresh the log."
+              />
+            </div>
+          ) : data ? (
+            <>
+              <div className="overflow-x-auto">
+                <table className="table-base min-w-[760px]">
+                  <thead>
+                    <tr>
+                      <th>Action</th>
+                      <th>Actor</th>
+                      <th>Resource</th>
+                      <th>Timestamp</th>
+                      <th className="text-right">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.entries.map((e) => (
+                      <AuditRow
+                        key={e.id}
+                        entry={e}
+                        expanded={!!expanded[e.id]}
+                        onToggle={() => toggle(e.id)}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
 
-          {data.entries.length === 0 && (
-            <p className="mt-4 text-sm text-slate-500">No entries match this filter.</p>
-          )}
-
-          <div className="mt-4 flex items-center justify-between">
-            <button onClick={() => setPage(p => Math.max(1, p - 1))}
+              <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-3">
+                <span className="text-xs text-ink-muted num">
+                  Page {data.page} of {Math.max(1, data.total_pages)}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    icon="arrow-left"
                     disabled={!data.has_prev}
-                    className="px-3 py-1 text-sm rounded border border-slate-300 disabled:opacity-40">
-              Previous
-            </button>
-            <span className="text-sm text-slate-600">{data.page} / {data.total_pages}</span>
-            <button onClick={() => setPage(p => Math.min(data.total_pages, p + 1))}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    size="sm"
                     disabled={!data.has_next}
-                    className="px-3 py-1 text-sm rounded border border-slate-300 disabled:opacity-40">
-              Next
-            </button>
-          </div>
-        </>
+                    onClick={() => setPage((p) => Math.min(data.total_pages, p + 1))}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </Card>
+      </main>
+    </ClinicalShell>
+  );
+}
+
+function AuditRow({
+  entry,
+  expanded,
+  onToggle,
+}: {
+  entry: Entry;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <>
+      <tr>
+        <td>
+          <Badge mono>{entry.action}</Badge>
+        </td>
+        <td className="text-[13px] text-ink">{entry.actor}</td>
+        <td className="text-xs text-ink-muted">
+          {entry.resource_type ? (
+            <span className="font-mono">
+              {entry.resource_type}
+              {entry.resource_id ? `/${entry.resource_id.slice(0, 8)}` : ""}
+            </span>
+          ) : (
+            "—"
+          )}
+        </td>
+        <td className="whitespace-nowrap text-xs text-ink-muted">
+          {new Date(entry.created_at).toLocaleString()}
+        </td>
+        <td className="text-right">
+          <button
+            type="button"
+            onClick={onToggle}
+            className={cx(
+              "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+              expanded
+                ? "bg-surface-muted text-ink"
+                : "text-accent hover:bg-surface-muted"
+            )}
+            aria-expanded={expanded}
+          >
+            {expanded ? "Hide" : "View"}
+            <Icon
+              name="chevron-down"
+              className={cx("w-3 h-3 transition-transform", expanded && "rotate-180")}
+            />
+          </button>
+        </td>
+      </tr>
+      {expanded && (
+        <tr>
+          <td colSpan={5} className="!bg-surface-muted/40 !py-0">
+            <div className="px-4 py-3">
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-ink-subtle">
+                Event details
+              </div>
+              <pre className="max-h-64 overflow-auto rounded-lg border border-line bg-surface p-3 font-mono text-[11px] leading-5 text-ink-muted">
+                {JSON.stringify(entry.details, null, 2)}
+              </pre>
+            </div>
+          </td>
+        </tr>
       )}
-    </main>
+    </>
   );
 }

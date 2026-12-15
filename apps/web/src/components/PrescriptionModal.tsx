@@ -1,5 +1,7 @@
 "use client";
 import React, { useEffect, useState } from "react";
+import Icon from "@/components/ui/Icon";
+import { Badge, Button, cx } from "@/components/ui";
 
 export type PrescriptionData = {
   clinic_name: string;
@@ -174,6 +176,7 @@ export default function PrescriptionModal({
   const [pendingMeds, setPendingMeds] = useState<NewMedication[]>([]);
   const [savingRx, setSavingRx] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
 
   const [doctorName, setDoctorName] = useState("Doctor");
   const [doctorReg, setDoctorReg] = useState("NMC-2026-MED");
@@ -204,6 +207,20 @@ export default function PrescriptionModal({
       loadPrescriptionData();
     }
   }, [isOpen, patientId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -237,6 +254,7 @@ export default function PrescriptionModal({
     };
 
     setPendingMeds((prev) => [...prev, newMed]);
+    setActionErr(null);
 
     // Reset form to defaults
     setNameInput("");
@@ -256,12 +274,13 @@ export default function PrescriptionModal({
 
   async function handleSignAndIssue() {
     if (pendingMeds.length === 0) {
-      alert("Please add at least one medication to the prescription.");
+      setActionErr("Add at least one medication before signing.");
       return;
     }
 
     setSavingRx(true);
     setSaveSuccessMsg(null);
+    setActionErr(null);
     try {
       const res = await fetch("/portal-api/prescribe", {
         method: "POST",
@@ -279,9 +298,12 @@ export default function PrescriptionModal({
         throw new Error(await res.text());
       }
 
-      const resJson = await res.json();
+      await res.json();
+      const count = pendingMeds.length;
       setSaveSuccessMsg(
-        `✓ Prescription signed & issued! ${pendingMeds.length} medicines live synced to Patient Portal.`
+        `Prescription signed and issued — ${count} medicine${
+          count === 1 ? "" : "s"
+        } synced to the Patient Portal.`
       );
       setPendingMeds([]);
 
@@ -293,7 +315,7 @@ export default function PrescriptionModal({
         setActiveTab("preview");
       }, 1200);
     } catch (e: any) {
-      alert(`Error saving prescription: ${e?.message || String(e)}`);
+      setActionErr(`Error saving prescription: ${e?.message || String(e)}`);
     } finally {
       setSavingRx(false);
     }
@@ -310,7 +332,7 @@ export default function PrescriptionModal({
       a.click();
       document.body.removeChild(a);
     } catch {
-      alert("Failed to download PDF. Please try again.");
+      setActionErr("Failed to download PDF. Please try again.");
     } finally {
       setDownloading(false);
     }
@@ -321,8 +343,15 @@ export default function PrescriptionModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 print:p-0 print:bg-white print:static">
-      {/* Print style */}
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-ink/45 p-3 backdrop-blur-[2px] sm:p-6 print:static print:bg-white print:p-0"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Clinical prescription"
+    >
       <style jsx global>{`
         @media print {
           body * {
@@ -350,143 +379,171 @@ export default function PrescriptionModal({
         }
       `}</style>
 
-      <div className="relative w-full max-w-4xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden my-4 flex flex-col max-h-[92vh] print:max-h-none print:border-none print:shadow-none print:rounded-none">
-        
-        {/* Top Control Bar */}
-        <div className="no-print bg-slate-50 dark:bg-slate-800/80 px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 flex-wrap">
-          <div className="flex items-center gap-3">
-            <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center text-lg font-bold shadow-md shadow-blue-500/20">
-              ℞
+      <div className="relative my-4 flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-card border border-line bg-surface shadow-dialog print:my-0 print:max-h-none print:rounded-none print:border-none print:shadow-none">
+        {/* Top bar */}
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface-muted/40 px-5 py-3.5">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent-border bg-accent-soft text-base font-semibold text-accent">
+              Rx
             </span>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Clinical Prescription Studio
-                </h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
-                  {data?.synthetic_id || patientId.slice(0, 8)}
-                </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-ink">Prescription</h3>
+                <Badge mono>{data?.synthetic_id || patientId.slice(0, 8)}</Badge>
               </div>
-              <p className="text-[11px] text-slate-500">
-                Prescribe medicines that instantly sync to Patient Portal & QR PDF
+              <p className="mt-0.5 text-[11px] text-ink-muted">
+                Prescribe medicines that sync to the Patient Portal and Rx PDF.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Tab Switcher: Prescribe vs Preview */}
-            <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-xs font-semibold shadow-2xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => setActiveTab("prescribe")}
-                className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
+                className={cx(
+                  "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition-colors",
                   activeTab === "prescribe"
-                    ? "bg-blue-600 text-white shadow-xs"
-                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                }`}
+                    ? "bg-accent text-white"
+                    : "text-ink-muted hover:text-ink"
+                )}
               >
-                <span>✍️</span>
-                <span>Prescribe Medicines</span>
+                Prescribe
                 {pendingMeds.length > 0 && (
-                  <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-900 text-[10px] font-bold flex items-center justify-center">
+                  <span
+                    className={cx(
+                      "flex h-4 min-w-4 items-center justify-center rounded px-1 text-[10px] font-semibold num",
+                      activeTab === "prescribe"
+                        ? "bg-white/20 text-white"
+                        : "bg-warning-soft text-warning"
+                    )}
+                  >
                     {pendingMeds.length}
                   </span>
                 )}
               </button>
-
               <button
                 type="button"
                 onClick={() => setActiveTab("preview")}
-                className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
+                className={cx(
+                  "rounded-md px-2.5 py-1.5 transition-colors",
                   activeTab === "preview"
-                    ? "bg-blue-600 text-white shadow-xs"
-                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                }`}
+                    ? "bg-accent text-white"
+                    : "text-ink-muted hover:text-ink"
+                )}
               >
-                <span>📄</span>
-                <span>Preview & Official Rx ({data?.medications?.length || 0})</span>
+                Preview ({data?.medications?.length || 0})
               </button>
             </div>
 
-            {/* Language toggle for Preview */}
             {activeTab === "preview" && (
-              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-xs font-medium">
+              <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 text-xs font-medium">
                 <button
                   type="button"
                   onClick={() => setLang("en")}
-                  className={`px-2 py-1 rounded-md transition-colors ${
-                    lang === "en" ? "bg-blue-600 text-white font-semibold" : "text-slate-500"
-                  }`}
+                  className={cx(
+                    "rounded-md px-2 py-1 transition-colors",
+                    lang === "en"
+                      ? "bg-accent text-white"
+                      : "text-ink-muted hover:text-ink"
+                  )}
                 >
                   EN
                 </button>
                 <button
                   type="button"
                   onClick={() => setLang("hi")}
-                  className={`px-2 py-1 rounded-md transition-colors ${
-                    lang === "hi" ? "bg-blue-600 text-white font-semibold" : "text-slate-500"
-                  }`}
+                  className={cx(
+                    "rounded-md px-2 py-1 transition-colors",
+                    lang === "hi"
+                      ? "bg-accent text-white"
+                      : "text-ink-muted hover:text-ink"
+                  )}
                 >
                   हिन्दी
                 </button>
               </div>
             )}
 
-            {/* Download PDF button */}
             {activeTab === "preview" && (
-              <button
-                onClick={handleDownloadPdf}
-                disabled={downloading}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors shadow-2xs disabled:opacity-50"
-              >
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-                <span>{downloading ? "PDF..." : "Download PDF"}</span>
-              </button>
+              <>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon="printer"
+                  onClick={handlePrint}
+                >
+                  Print
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon="download"
+                  loading={downloading}
+                  disabled={downloading}
+                  onClick={handleDownloadPdf}
+                >
+                  {downloading ? "PDF..." : "Download PDF"}
+                </Button>
+              </>
             )}
 
-            {/* Close Button */}
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="rounded-md p-1.5 text-ink-subtle transition-colors hover:bg-surface-muted hover:text-ink"
               aria-label="Close"
             >
-              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
+              <Icon name="x" className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        {/* Success Alert Banner */}
+        {/* Feedback banners */}
         {saveSuccessMsg && (
-          <div className="no-print bg-emerald-50 dark:bg-emerald-950/70 border-b border-emerald-200 dark:border-emerald-800 px-6 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
-            <span>{saveSuccessMsg}</span>
+          <div className="no-print flex items-center justify-between gap-3 border-b border-success-border bg-success-soft px-5 py-2.5 text-xs font-medium text-success">
+            <span className="flex items-center gap-2">
+              <Icon name="check-circle" className="w-4 h-4 shrink-0" />
+              {saveSuccessMsg}
+            </span>
             <button
               type="button"
               onClick={() => setSaveSuccessMsg(null)}
-              className="text-emerald-600 hover:underline"
+              className="rounded p-0.5 hover:bg-success/10"
+              aria-label="Dismiss"
             >
-              Dismiss
+              <Icon name="x" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        {actionErr && (
+          <div className="no-print flex items-center justify-between gap-3 border-b border-danger-border bg-danger-soft px-5 py-2.5 text-xs font-medium text-danger">
+            <span className="flex items-center gap-2">
+              <Icon name="alert-triangle" className="w-4 h-4 shrink-0" />
+              {actionErr}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActionErr(null)}
+              className="rounded p-0.5 hover:bg-danger/10"
+              aria-label="Dismiss"
+            >
+              <Icon name="x" className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
-        {/* TAB 1: PRESCRIBE STUDIO */}
+        {/* TAB 1: PRESCRIBE */}
         {activeTab === "prescribe" && (
-          <div className="overflow-y-auto p-6 sm:p-8 flex-1 bg-slate-50/60 dark:bg-slate-950/40 space-y-6">
-            
-            {/* Quick 1-Click Medication Presets */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                  ⚡ Quick Presets (Click to autofill):
+          <div className="flex-1 space-y-5 overflow-y-auto bg-surface-muted/25 p-5 sm:p-6">
+            {/* Presets */}
+            <div>
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+                  Quick presets
                 </span>
-                <span className="text-[11px] text-slate-400">Top Indian Formulations</span>
+                <span className="text-[11px] text-ink-subtle">Click to autofill</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {COMMON_DRUG_PRESETS.map((p) => (
@@ -494,78 +551,86 @@ export default function PrescriptionModal({
                     key={p.name}
                     type="button"
                     onClick={() => handleSelectPreset(p)}
-                    className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-all hover:border-blue-400 hover:shadow-2xs text-left"
+                    className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:border-accent-border hover:bg-accent-soft/60"
                   >
-                    <span className="text-blue-600 dark:text-blue-400 mr-1">+</span>
-                    <span>{p.name}</span>
-                    <span className="text-[10px] text-slate-400 ml-1">({p.frequency})</span>
+                    <Icon name="plus" className="w-3 h-3 text-accent" />
+                    {p.name}
+                    <span className="text-[10px] font-normal text-ink-subtle">
+                      {p.frequency}
+                    </span>
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Prescribing Form Card */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
-              <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                <span>💊</span> Prescription Details
+            {/* Prescribing form */}
+            <div className="card p-5">
+              <h4 className="mb-4 flex items-center gap-2 text-sm font-semibold text-ink">
+                <Icon name="pill" className="w-4 h-4 text-ink-muted" />
+                Medication details
               </h4>
 
               <form onSubmit={handleAddMedication} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Medication / Brand Name *
+                    <label className="label" htmlFor="rx-name">
+                      Medication / brand name
                     </label>
                     <input
+                      id="rx-name"
                       type="text"
                       required
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
                       placeholder="e.g. Pantoprazole 40mg or Pan-D"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="input"
                     />
                   </div>
-
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Generic (INN) Name
+                    <label className="label" htmlFor="rx-generic">
+                      Generic (INN) name
                     </label>
                     <input
+                      id="rx-generic"
                       type="text"
                       value={genericInput}
                       onChange={(e) => setGenericInput(e.target.value)}
                       placeholder="e.g. Pantoprazole Sodium"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="input"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Dose Strength
+                    <label className="label" htmlFor="rx-dose">
+                      Dose strength
                     </label>
                     <input
+                      id="rx-dose"
                       type="text"
                       value={doseInput}
                       onChange={(e) => setDoseInput(e.target.value)}
-                      placeholder="e.g. 500mg, 40mg"
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      placeholder="e.g. 500mg"
+                      className="input font-mono"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    <label className="label" htmlFor="rx-freq">
                       Frequency
                     </label>
                     <select
+                      id="rx-freq"
                       value={freqInput}
                       onChange={(e) => {
                         const val = e.target.value;
                         setFreqInput(val);
                         if (val === "OD") {
                           setTimingInput("Before Breakfast");
-                          setInstrEnInput("Take 1 tablet 30 minutes before breakfast with water");
+                          setInstrEnInput(
+                            "Take 1 tablet 30 minutes before breakfast with water"
+                          );
                           setInstrHiInput("सुबह नाश्ते से 30 मिनट पहले 1 गोली लें");
                         } else if (val === "BD") {
                           setTimingInput("After Meals");
@@ -581,116 +646,115 @@ export default function PrescriptionModal({
                           setInstrHiInput("रात को सोने से पहले 1 गोली लें");
                         }
                       }}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="select"
                     >
-                      <option value="OD">OD (Once Daily / सुबह)</option>
-                      <option value="BD">BD (Twice Daily / सुबह व शाम)</option>
-                      <option value="TDS">TDS (Thrice Daily / सुबह, दोपहर, रात)</option>
-                      <option value="HS">HS (At Bedtime / रात को)</option>
-                      <option value="SOS">SOS (As Needed / आवश्यकतानुसार)</option>
+                      <option value="OD">OD · Once daily</option>
+                      <option value="BD">BD · Twice daily</option>
+                      <option value="TDS">TDS · Thrice daily</option>
+                      <option value="HS">HS · At bedtime</option>
+                      <option value="SOS">SOS · As needed</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Meal Timing
+                    <label className="label" htmlFor="rx-timing">
+                      Meal timing
                     </label>
                     <select
+                      id="rx-timing"
                       value={timingInput}
                       onChange={(e) => setTimingInput(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="select"
                     >
-                      <option value="Before Breakfast">🌅 Before Breakfast (खाली पेट)</option>
-                      <option value="After Meals">🍽️ After Meals (भोजन के बाद)</option>
-                      <option value="With Food">🥪 With Food (भोजन के साथ)</option>
-                      <option value="At Bedtime">🌙 At Bedtime (सोते समय)</option>
+                      <option value="Before Breakfast">Before breakfast</option>
+                      <option value="After Meals">After meals</option>
+                      <option value="With Food">With food</option>
+                      <option value="At Bedtime">At bedtime</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                    <label className="label" htmlFor="rx-duration">
                       Duration
                     </label>
                     <select
+                      id="rx-duration"
                       value={durationInput}
                       onChange={(e) => setDurationInput(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="select"
                     >
-                      <option value="3 days">3 Days (3 दिन)</option>
-                      <option value="5 days">5 Days (5 दिन)</option>
-                      <option value="7 days">7 Days (1 हफ्ता)</option>
-                      <option value="14 days">14 Days (2 हफ्ते)</option>
-                      <option value="30 days">30 Days (1 महीना)</option>
+                      <option value="3 days">3 days</option>
+                      <option value="5 days">5 days</option>
+                      <option value="7 days">7 days</option>
+                      <option value="14 days">14 days</option>
+                      <option value="30 days">30 days</option>
                     </select>
                   </div>
                 </div>
 
-                {/* Bilingual Instructions preview */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      English Instruction for Patient
+                    <label className="label" htmlFor="rx-instr-en">
+                      English instruction for patient
                     </label>
                     <input
+                      id="rx-instr-en"
                       type="text"
                       value={instrEnInput}
                       onChange={(e) => setInstrEnInput(e.target.value)}
                       placeholder="e.g. Take 1 tablet after meals with water"
-                      className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="input"
                     />
                   </div>
-
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Hindi Instruction (हिन्दी निर्देश)
+                    <label className="label" htmlFor="rx-instr-hi">
+                      Hindi instruction
                     </label>
                     <input
+                      id="rx-instr-hi"
                       type="text"
                       value={instrHiInput}
                       onChange={(e) => setInstrHiInput(e.target.value)}
                       placeholder="e.g. भोजन के बाद 1 गोली पानी के साथ लें"
-                      className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      className="input"
                     />
                   </div>
                 </div>
 
-                <div className="flex justify-end pt-2">
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 transition-all flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>+</span>
-                    <span>Add to Prescription Cart</span>
-                  </button>
+                <div className="flex justify-end pt-1">
+                  <Button type="submit" variant="primary" icon="plus">
+                    Add to prescription
+                  </Button>
                 </div>
               </form>
             </div>
 
-            {/* Prescriptions Cart / List to be Signed */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-4">
-              <div className="flex items-center justify-between">
+            {/* Cart */}
+            <div className="card p-5">
+              <div className="mb-4 flex items-start justify-between gap-3">
                 <div>
-                  <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
-                    <span>📋</span> Prescription Cart ({pendingMeds.length} Items)
+                  <h4 className="flex items-center gap-2 text-sm font-semibold text-ink">
+                    <Icon name="list" className="w-4 h-4 text-ink-muted" />
+                    Prescription cart
+                    <Badge mono>{pendingMeds.length}</Badge>
                   </h4>
-                  <p className="text-[11px] text-slate-400">
-                    Review and digitally sign to issue official prescription
+                  <p className="mt-0.5 text-xs text-ink-muted">
+                    Review and digitally sign to issue the official prescription.
                   </p>
                 </div>
-
                 {pendingMeds.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setPendingMeds([])}
-                    className="text-xs text-rose-500 hover:underline font-semibold"
+                    className="text-xs font-medium text-danger hover:underline"
                   >
-                    Clear All
+                    Clear all
                   </button>
                 )}
               </div>
 
               {pendingMeds.length === 0 ? (
-                <div className="p-8 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl text-center text-slate-400 text-xs">
+                <div className="rounded-lg border border-dashed border-line px-4 py-8 text-center text-xs text-ink-muted">
                   No medicines added yet. Choose a preset above or enter details to add medications.
                 </div>
               ) : (
@@ -698,87 +762,85 @@ export default function PrescriptionModal({
                   {pendingMeds.map((med, idx) => (
                     <div
                       key={idx}
-                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 flex items-center justify-between gap-3 flex-wrap"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface-muted/30 p-3.5"
                     >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <strong className="text-sm font-bold text-slate-900 dark:text-white">
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="text-[13px] font-semibold text-ink">
                             {med.name}
                           </strong>
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-900">
-                            {med.dose} • {med.frequency}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
-                            {med.timing}
-                          </span>
-                          <span className="text-xs text-slate-400 font-mono">
-                            ⏳ {med.duration}
+                          <Badge mono>
+                            {med.dose} · {med.frequency}
+                          </Badge>
+                          <Badge tone="success">{med.timing}</Badge>
+                          <span className="text-[11px] text-ink-subtle num">
+                            {med.duration}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-500">
-                          {med.generic && <span className="font-medium mr-2">INN: {med.generic}</span>}
+                        <p className="text-[11px] leading-5 text-ink-muted">
+                          {med.generic && (
+                            <span className="mr-2 font-medium">INN: {med.generic}</span>
+                          )}
                           <span>EN: {med.instructions_en}</span>
-                          <span className="mx-1">•</span>
-                          <span className="text-slate-600 dark:text-slate-400">हिन्दी: {med.instructions_hi}</span>
+                          <span className="mx-1.5 text-line-strong">·</span>
+                          <span>हिन्दी: {med.instructions_hi}</span>
                         </p>
                       </div>
 
-                      <button
-                        type="button"
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon="trash"
                         onClick={() => handleRemovePendingMed(idx)}
-                        className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950 text-xs font-semibold transition-colors"
+                        className="text-danger hover:bg-danger-soft hover:text-danger"
                       >
                         Remove
-                      </button>
+                      </Button>
                     </div>
                   ))}
                 </div>
               )}
 
-              {/* Doctor Sign-off & Submit */}
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4 flex-wrap">
-                <div className="text-xs text-slate-500 space-y-0.5">
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-line pt-4">
+                <div className="space-y-0.5 text-xs text-ink-muted">
                   <div>
-                    Prescribing Doctor: <strong className="text-slate-900 dark:text-white">{doctorName}</strong> ({doctorReg})
+                    Prescribing doctor:{" "}
+                    <span className="font-medium text-ink">{doctorName}</span> ({doctorReg})
                   </div>
                   <div>Department: {department}</div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleSignAndIssue}
+                <Button
+                  variant="primary"
+                  icon="check"
+                  loading={savingRx}
                   disabled={savingRx || pendingMeds.length === 0}
-                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold text-sm shadow-md shadow-emerald-500/20 transition-all disabled:opacity-50 cursor-pointer flex items-center gap-2"
+                  onClick={handleSignAndIssue}
+                  className="!border-success !bg-success hover:!bg-[#0B6550]"
                 >
-                  {savingRx ? (
-                    <>
-                      <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Signing & Issuing Rx...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>✍️</span>
-                      <span>Sign & Issue Prescription ({pendingMeds.length})</span>
-                    </>
-                  )}
-                </button>
+                  {savingRx
+                    ? "Signing & issuing..."
+                    : `Sign & issue prescription (${pendingMeds.length})`}
+                </Button>
               </div>
             </div>
           </div>
         )}
 
-        {/* TAB 2: OFFICIAL RX SLIP PREVIEW & PDF */}
+        {/* TAB 2: PREVIEW */}
         {activeTab === "preview" && (
-          <div className="overflow-y-auto p-6 sm:p-10 flex-1 bg-slate-100/50 dark:bg-slate-950/50 print:p-0 print:bg-white">
+          <div className="flex-1 overflow-y-auto bg-surface-muted/40 p-5 sm:p-8 print:bg-white print:p-0">
             {loading && (
-              <div className="py-24 text-center text-slate-500 text-sm flex items-center justify-center gap-3">
-                <span className="w-5 h-5 rounded-full border-2 border-slate-300 border-t-blue-500 animate-spin" />
-                {lang === "en" ? "Compiling official prescription slip..." : "चिकित्सकीय पर्चा तैयार किया जा रहा है..."}
+              <div className="flex items-center justify-center gap-3 py-24 text-sm text-ink-muted">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-line-strong border-t-accent" />
+                {lang === "en"
+                  ? "Compiling official prescription slip..."
+                  : "चिकित्सकीय पर्चा तैयार किया जा रहा है..."}
               </div>
             )}
 
             {err && (
-              <div className="p-6 bg-red-50 dark:bg-red-950/40 rounded-2xl border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-center text-sm">
+              <div className="rounded-lg border border-danger-border bg-danger-soft p-5 text-center text-sm text-danger">
                 {err}
               </div>
             )}
@@ -786,133 +848,158 @@ export default function PrescriptionModal({
             {!loading && data && (
               <div
                 id="printable-prescription"
-                className="max-w-3xl mx-auto bg-white text-slate-900 rounded-2xl shadow-sm border border-slate-200 p-8 sm:p-10 space-y-6 text-sm"
-                style={{ fontFamily: "'Inter', sans-serif" }}
+                className="mx-auto max-w-3xl space-y-6 rounded-card border border-line bg-white p-7 text-sm text-ink shadow-card sm:p-9"
               >
-                {/* Header: Clinic Details */}
-                <div className="flex items-start justify-between gap-4 pb-4 border-b-2 border-blue-600">
+                {/* Header */}
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-accent pb-4">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
-                      <span className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-base">
+                      <span className="flex h-7 w-7 items-center justify-center rounded-md bg-accent text-sm font-semibold text-white">
                         +
                       </span>
-                      <h1 className="text-xl font-bold tracking-tight text-slate-900">
+                      <h1 className="text-xl font-semibold tracking-tight text-ink">
                         {data.clinic_name}
                       </h1>
                     </div>
-                    <p className="text-xs text-blue-600 font-medium">
-                      {data.clinic_sub}
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      {data.clinic_address}
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      Phone: {data.clinic_phone}
-                    </p>
+                    <p className="text-xs font-medium text-accent">{data.clinic_sub}</p>
+                    <p className="text-[11px] text-ink-muted">{data.clinic_address}</p>
+                    <p className="text-[11px] text-ink-muted">Phone: {data.clinic_phone}</p>
                   </div>
 
-                  <div className="text-right space-y-1 shrink-0">
-                    <span className="inline-block px-3 py-1 rounded-md bg-blue-50 border border-blue-200 text-blue-700 font-bold text-xs uppercase tracking-wider">
-                      ℞ Prescription
+                  <div className="shrink-0 space-y-1 text-right">
+                    <span className="inline-block rounded-md border border-accent-border bg-accent-soft px-3 py-1 text-xs font-semibold uppercase tracking-wide text-accent">
+                      Rx Prescription
                     </span>
-                    <div className="text-xs font-mono text-slate-600">
+                    <div className="font-mono text-xs text-ink-muted">
                       <strong>Rx No:</strong> {data.rx_number}
                     </div>
-                    <div className="text-xs text-slate-500">
+                    <div className="text-xs text-ink-muted">
                       <strong>Date:</strong> {data.encounter_date}
                     </div>
                   </div>
                 </div>
 
-                {/* Patient Demographics & Vitals */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+                {/* Patient demographics */}
+                <div className="grid grid-cols-2 gap-4 rounded-lg border border-line bg-surface-muted/40 p-4 text-xs sm:grid-cols-4">
                   <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-semibold">Patient ID</span>
-                    <strong className="text-slate-800 font-mono">{data.synthetic_id}</strong>
+                    <span className="block text-[10px] font-semibold uppercase text-ink-subtle">
+                      Patient ID
+                    </span>
+                    <strong className="font-mono text-ink">{data.synthetic_id}</strong>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-semibold">Gender / DOB</span>
-                    <strong className="text-slate-800 capitalize">{data.gender} • {data.dob}</strong>
+                    <span className="block text-[10px] font-semibold uppercase text-ink-subtle">
+                      Gender / DOB
+                    </span>
+                    <strong className="capitalize text-ink">
+                      {data.gender} · {data.dob}
+                    </strong>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-semibold">Blood Pressure</span>
-                    <strong className="text-slate-800">{data.vitals?.BP || "120/80 mmHg"}</strong>
+                    <span className="block text-[10px] font-semibold uppercase text-ink-subtle">
+                      Blood pressure
+                    </span>
+                    <strong className="text-ink">{data.vitals?.BP || "—"}</strong>
                   </div>
                   <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-semibold">Pulse Rate</span>
-                    <strong className="text-slate-800">{data.vitals?.Pulse || "76 bpm"}</strong>
+                    <span className="block text-[10px] font-semibold uppercase text-ink-subtle">
+                      Pulse rate
+                    </span>
+                    <strong className="text-ink">{data.vitals?.Pulse || "—"}</strong>
                   </div>
                 </div>
 
-                {/* Allergies Alert */}
+                {/* Allergies */}
                 {data.allergies && data.allergies.length > 0 && (
-                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
-                    <span className="font-bold">⚠️ Known Allergies:</span>
-                    <span>{data.allergies.join(", ")}</span>
+                  <div className="flex items-center gap-2 rounded-lg border border-warning-border bg-warning-soft px-3 py-2.5 text-xs text-warning">
+                    <Icon name="alert-triangle" className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      <span className="font-semibold">Known allergies:</span>{" "}
+                      {data.allergies.join(", ")}
+                    </span>
                   </div>
                 )}
 
-                {/* Chief Complaint & Diagnosis */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div className="p-3 rounded-xl border border-slate-100 bg-slate-50/50 space-y-1">
-                    <span className="font-bold text-slate-700 block uppercase tracking-wider text-[10px]">
-                      {lang === "en" ? "Chief Complaints" : "प्रमुख स्वास्थ्य शिकायतें"}
+                {/* Complaint & diagnosis */}
+                <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+                  <div className="space-y-1 rounded-lg border border-line bg-surface-muted/30 p-3">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
+                      {lang === "en" ? "Chief complaints" : "प्रमुख स्वास्थ्य शिकायतें"}
                     </span>
-                    <p className="text-slate-600">
-                      {data.chief_complaints?.length ? data.chief_complaints.join(", ") : "Routine Consultation"}
+                    <p className="text-ink-muted">
+                      {data.chief_complaints?.length
+                        ? data.chief_complaints.join(", ")
+                        : "Routine consultation"}
                     </p>
                   </div>
-                  <div className="p-3 rounded-xl border border-slate-100 bg-slate-50/50 space-y-1">
-                    <span className="font-bold text-slate-700 block uppercase tracking-wider text-[10px]">
-                      {lang === "en" ? "Provisional Diagnosis" : "संभावित निदान (Diagnosis)"}
+                  <div className="space-y-1 rounded-lg border border-line bg-surface-muted/30 p-3">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
+                      {lang === "en" ? "Provisional diagnosis" : "संभावित निदान"}
                     </span>
-                    <p className="text-slate-600">
-                      {data.diagnoses?.length ? data.diagnoses.join(", ") : "Clinical Evaluation Completed"}
+                    <p className="text-ink-muted">
+                      {data.diagnoses?.length
+                        ? data.diagnoses.join(", ")
+                        : "Clinical evaluation completed"}
                     </p>
                   </div>
                 </div>
 
-                {/* Rx Medications Table */}
+                {/* Medications table */}
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                    <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                      <span className="text-base text-blue-600 font-bold">℞</span>
-                      <span>{lang === "en" ? "Prescribed Medications (दवाइयाँ)" : "निर्धारित दवाइयां (Medications)"}</span>
+                  <div className="flex items-center justify-between border-b border-line pb-2">
+                    <h2 className="text-sm font-semibold text-ink">
+                      {lang === "en"
+                        ? "Prescribed medications"
+                        : "निर्धारित दवाइयां"}
                     </h2>
-                    <span className="text-[11px] text-slate-500">
+                    <span className="text-[11px] text-ink-subtle num">
                       {data.medications?.length || 0} active drugs
                     </span>
                   </div>
 
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead className="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200">
+                  <div className="overflow-x-auto rounded-lg border border-line">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="border-b border-line bg-surface-muted/60 font-semibold text-ink-muted">
                         <tr>
                           <th className="p-3">#</th>
-                          <th className="p-3">{lang === "en" ? "Drug & Generic Name" : "दवा एवं जेनेरिक नाम"}</th>
-                          <th className="p-3">{lang === "en" ? "Dose & Frequency" : "मात्रा व आवृत्ति"}</th>
-                          <th className="p-3">{lang === "en" ? "Meal Timing & Instructions" : "समय व निर्देश"}</th>
-                          <th className="p-3 text-right">{lang === "en" ? "Duration" : "अवधि"}</th>
+                          <th className="p-3">
+                            {lang === "en" ? "Drug & generic name" : "दवा एवं जेनेरिक नाम"}
+                          </th>
+                          <th className="p-3">
+                            {lang === "en" ? "Dose & frequency" : "मात्रा व आवृत्ति"}
+                          </th>
+                          <th className="p-3">
+                            {lang === "en" ? "Timing & instructions" : "समय व निर्देश"}
+                          </th>
+                          <th className="p-3 text-right">
+                            {lang === "en" ? "Duration" : "अवधि"}
+                          </th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="divide-y divide-line">
                         {(data.medications || []).map((m, i) => (
-                          <tr key={i} className="hover:bg-slate-50/80 transition-colors">
-                            <td className="p-3 font-mono text-slate-400">{i + 1}</td>
+                          <tr key={i}>
+                            <td className="p-3 font-mono text-ink-subtle">{i + 1}</td>
                             <td className="p-3">
-                              <strong className="text-slate-900 block font-semibold">{m.name}</strong>
-                              {m.generic && <span className="text-[10px] text-slate-500 block font-mono">{m.generic}</span>}
+                              <strong className="block font-semibold text-ink">
+                                {m.name}
+                              </strong>
+                              {m.generic && (
+                                <span className="block font-mono text-[10px] text-ink-subtle">
+                                  {m.generic}
+                                </span>
+                              )}
                             </td>
-                            <td className="p-3 font-mono font-medium text-blue-700">
-                              {m.dose} • {m.frequency}
+                            <td className="p-3 font-mono font-medium text-accent">
+                              {m.dose} · {m.frequency}
                             </td>
-                            <td className="p-3 text-slate-700">
-                              <span className="font-semibold block">{m.timing}</span>
-                              <span className="text-[11px] text-slate-500">
+                            <td className="p-3 text-ink-muted">
+                              <span className="block font-medium text-ink">{m.timing}</span>
+                              <span className="text-[11px]">
                                 {lang === "en" ? m.instructions_en : m.instructions_hi}
                               </span>
                             </td>
-                            <td className="p-3 text-right font-medium text-slate-600">
+                            <td className="p-3 text-right font-medium text-ink-muted">
                               {m.duration}
                             </td>
                           </tr>
@@ -922,23 +1009,25 @@ export default function PrescriptionModal({
                   </div>
                 </div>
 
-                {/* Doctor Signature Block */}
-                <div className="pt-8 border-t border-slate-200 flex items-end justify-between text-xs">
+                {/* Signature */}
+                <div className="flex flex-wrap items-end justify-between gap-4 border-t border-line pt-6 text-xs">
                   <div className="space-y-1">
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold">DPDP Act Compliance</span>
-                    <p className="text-[11px] text-slate-500">
-                      Digitally generated & securely stored 100% on-premises.
+                    <span className="block text-[10px] font-semibold uppercase text-ink-subtle">
+                      DPDP Act compliance
+                    </span>
+                    <p className="text-[11px] text-ink-muted">
+                      Digitally generated and stored on-premises.
                     </p>
                   </div>
 
-                  <div className="text-right space-y-1">
-                    <div className="font-mono text-blue-600 font-bold text-sm">
+                  <div className="space-y-1 text-right">
+                    <div className="font-mono text-sm font-semibold text-accent">
                       {data.doctor_name || doctorName}
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-ink-muted">
                       Reg No: {data.doctor_reg || doctorReg}
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-ink-muted">
                       {data.department || department}
                     </div>
                   </div>

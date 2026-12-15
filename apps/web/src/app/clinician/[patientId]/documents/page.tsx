@@ -1,8 +1,18 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import ClinicianHeader from "@/components/ClinicianHeader";
+import ClinicalShell from "@/components/clinical/ClinicalShell";
+import Icon from "@/components/ui/Icon";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  ErrorBanner,
+  LoadingState,
+} from "@/components/ui";
 
 type DocumentItem = {
   id: string;
@@ -24,7 +34,6 @@ type PatientInfo = {
 };
 
 export default function PatientDocumentsPage() {
-  const router = useRouter();
   const routeParams = useParams<{ patientId: string }>();
   const patientId = routeParams?.patientId || "";
 
@@ -33,10 +42,8 @@ export default function PatientDocumentsPage() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
-  // Upload state
   const [uploading, setUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
-  const [docType, setDocType] = useState("prescription");
   const [docLang, setDocLang] = useState("en");
 
   async function loadData() {
@@ -48,7 +55,6 @@ export default function PatientDocumentsPage() {
         fetch(`/api/v1/patients/${encodeURIComponent(patientId)}`),
         fetch(`/api/v1/documents?patient_id=${encodeURIComponent(patientId)}`),
       ]);
-
       if (pRes.ok) setPatient(await pRes.json());
       if (dRes.ok) setDocuments(await dRes.json());
     } catch (e: any) {
@@ -65,29 +71,21 @@ export default function PatientDocumentsPage() {
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file || !patientId) return;
-
     setUploading(true);
     setUploadSuccess(null);
     setErr(null);
-
     try {
       const formData = new FormData();
       formData.append("file", file);
       formData.append("patient_id", patient?.id || patientId);
       formData.append("language", docLang);
-
       const res = await fetch("/api/v1/documents/upload", {
         method: "POST",
         body: formData,
       });
-
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || "Upload failed");
-      }
-
-      const resJson = await res.json();
-      setUploadSuccess(`Document "${file.name}" uploaded and OCR parsed successfully!`);
+      if (!res.ok) throw new Error((await res.text()) || "Upload failed");
+      await res.json();
+      setUploadSuccess(`"${file.name}" uploaded and OCR processed.`);
       await loadData();
     } catch (err: any) {
       setErr(`Upload error: ${err?.message}`);
@@ -97,9 +95,9 @@ export default function PatientDocumentsPage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20">
+    <ClinicalShell active="patients">
       <ClinicianHeader
-        patientId={patientId}
+        patientId={patient?.id || patientId}
         syntheticId={patient?.synthetic_id}
         preferredLanguage={patient?.preferred_language}
         createdAt={patient?.created_at}
@@ -107,52 +105,49 @@ export default function PatientDocumentsPage() {
         documentCount={documents.length}
       />
 
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
-        {/* Feedback banners */}
+      <div className="mx-auto max-w-[1400px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
         {uploadSuccess && (
-          <div className="p-4 rounded-2xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-sm font-medium text-emerald-800 dark:text-emerald-200">
+          <div className="flex items-center gap-2 rounded-lg border border-success-border bg-success-soft px-4 py-3 text-xs font-medium text-success">
+            <Icon name="check-circle" className="w-4 h-4" />
             {uploadSuccess}
           </div>
         )}
+        {err && <ErrorBanner message={err} />}
 
-        {err && (
-          <div className="p-4 rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/60 text-sm font-medium text-rose-800 dark:text-rose-200">
-            {err}
-          </div>
-        )}
-
-        {/* Upload & Ingestion Dropzone Card */}
-        <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+        {/* Upload */}
+        <Card>
+          <div className="flex flex-col gap-3 border-b border-line px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span>📤</span> Ingest New Clinical Document / Prescription
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Upload image (JPEG/PNG) or PDF. Rapid OCR and automated entity extraction are run locally on-premises.
+              <h2 className="text-sm font-semibold text-ink">Upload clinical document</h2>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                Images or PDFs are OCR-processed locally on this machine.
               </p>
             </div>
-
             <div className="flex items-center gap-2">
+              <label className="text-xs text-ink-muted" htmlFor="doc-lang">
+                Language
+              </label>
               <select
+                id="doc-lang"
                 value={docLang}
                 onChange={(e) => setDocLang(e.target.value)}
-                className="text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-slate-800 dark:text-slate-200 focus:outline-none"
+                className="select h-8 py-1 text-xs w-36"
               >
-                <option value="en">English OCR</option>
-                <option value="hi">हिन्दी (Devanagari OCR)</option>
+                <option value="en">English</option>
+                <option value="hi">हिन्दी (Hindi)</option>
               </select>
             </div>
           </div>
-
-          <div className="mt-5">
-            <label className="flex flex-col items-center justify-center p-8 border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-blue-500 dark:hover:border-blue-500 rounded-2xl cursor-pointer bg-slate-50/50 dark:bg-slate-950/30 transition-colors text-center group">
-              <span className="text-3xl mb-2 group-hover:scale-110 transition-transform">📄</span>
-              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                {uploading ? "Extracting OCR text & normalizing..." : "Click or drag medical record / lab report here"}
+          <div className="p-5">
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-line-strong bg-surface-muted/40 px-6 py-10 text-center transition-colors hover:border-accent hover:bg-accent-soft/40">
+              <span className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-surface text-ink-muted border border-line">
+                {uploading ? <LoadingState label="" /> : <Icon name="upload" className="w-5 h-5" />}
               </span>
-              <span className="text-[11px] text-slate-400 mt-1">
-                Supports PDF, JPG, PNG, WEBP (Max 25MB)
+              <span className="text-sm font-medium text-ink">
+                {uploading ? "Extracting OCR text and normalizing..." : "Click to choose a file"}
+              </span>
+              <span className="mt-1 text-xs text-ink-subtle">
+                PDF, JPG, PNG or WEBP · max 25 MB
               </span>
               <input
                 type="file"
@@ -163,111 +158,99 @@ export default function PatientDocumentsPage() {
               />
             </label>
           </div>
-        </section>
+        </Card>
 
-        {/* Existing Documents Grid */}
-        <section className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Processed Documents ({documents.length})
+        {/* Documents */}
+        <div>
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-ink">
+              Documents <span className="text-ink-subtle num">({documents.length})</span>
             </h2>
-            <span className="text-xs text-slate-400">
-              Click any document to inspect OCR bounding boxes and verify text
+            <span className="text-xs text-ink-muted">
+              Open a document to inspect OCR regions
             </span>
           </div>
 
           {loading ? (
-            <div className="flex items-center justify-center py-16 text-slate-400 gap-3 text-sm">
-              <span className="w-4 h-4 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-              Loading clinical documents...
-            </div>
+            <LoadingState label="Loading clinical documents..." />
           ) : documents.length === 0 ? (
-            <div className="rounded-3xl border border-dashed border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center text-slate-400">
-              <span className="text-3xl block mb-2">📁</span>
-              <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
-                No clinical documents uploaded for this patient yet.
-              </p>
-              <p className="text-xs mt-1 text-slate-500">
-                Use the ingestion box above to upload prescriptions or lab reports.
-              </p>
-            </div>
+            <EmptyState
+              className="bg-surface"
+              icon="folder"
+              title="No documents uploaded yet"
+              description="Use the upload area above to add prescriptions, lab reports or discharge summaries."
+            />
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
               {documents.map((d) => {
                 const confPercent = d.verified_confidence
                   ? Math.round(d.verified_confidence * 100)
                   : 85;
-
                 return (
-                  <div
-                    key={d.id}
-                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4 hover:border-blue-400 transition-colors flex flex-col justify-between"
-                  >
+                  <Card key={d.id} className="flex flex-col justify-between p-4">
                     <div>
                       <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          <span className="w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-lg">
-                            📄
+                        <div className="flex min-w-0 items-start gap-3">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+                            <Icon name="file-text" className="w-4 h-4" />
                           </span>
-                          <div>
-                            <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate max-w-[220px]">
+                          <div className="min-w-0">
+                            <h3 className="truncate text-[13px] font-semibold text-ink">
                               {d.filename}
                             </h3>
-                            <p className="text-[11px] text-slate-400">
-                              Uploaded {new Date(d.uploaded_at).toLocaleDateString()} • {(d.size_bytes / 1024).toFixed(1)} KB
+                            <p className="mt-0.5 text-[11px] text-ink-subtle">
+                              {new Date(d.uploaded_at).toLocaleDateString()} ·{" "}
+                              {(d.size_bytes / 1024).toFixed(1)} KB
                             </p>
                           </div>
                         </div>
-
                         {d.needs_review ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900">
-                            Needs Review
-                          </span>
+                          <Badge tone="warning">Needs review</Badge>
                         ) : (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900">
-                            Verified
-                          </span>
+                          <Badge tone="success">Verified</Badge>
                         )}
                       </div>
 
-                      {/* OCR Confidence bar */}
-                      <div className="mt-4 space-y-1">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-slate-500 text-[11px]">OCR Confidence:</span>
-                          <span className="font-mono font-bold text-slate-800 dark:text-slate-200 text-[11px]">
+                      <div className="mt-4">
+                        <div className="mb-1 flex items-center justify-between text-[11px]">
+                          <span className="text-ink-muted">OCR confidence</span>
+                          <span className="font-mono font-medium text-ink num">
                             {confPercent}%
                           </span>
                         </div>
-                        <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
                           <div
-                            className={`h-full rounded-full ${
-                              confPercent >= 80 ? "bg-emerald-500" : confPercent >= 60 ? "bg-amber-500" : "bg-rose-500"
-                            }`}
+                            className={
+                              "h-full rounded-full " +
+                              (confPercent >= 80
+                                ? "bg-success"
+                                : confPercent >= 60
+                                ? "bg-warning"
+                                : "bg-danger")
+                            }
                             style={{ width: `${confPercent}%` }}
                           />
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
-                      <span className="text-[11px] text-slate-400 uppercase font-mono">
-                        {d.document_type || "Prescription"}
-                      </span>
+                    <div className="mt-4 flex items-center justify-between gap-3 border-t border-line pt-3">
+                      <Badge mono>{d.document_type || "prescription"}</Badge>
                       <Link
                         href={`/clinician/${patientId}/documents/${d.id}`}
-                        className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                        className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
                       >
-                        Inspect OCR Bounding Boxes →
+                        Inspect OCR
+                        <Icon name="chevron-right" className="w-3 h-3" />
                       </Link>
                     </div>
-                  </div>
+                  </Card>
                 );
               })}
             </div>
           )}
-        </section>
+        </div>
       </div>
-    </main>
+    </ClinicalShell>
   );
 }
-

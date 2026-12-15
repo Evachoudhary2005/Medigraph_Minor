@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useState } from "react";
-import Link from "next/link";
+import { useState } from "react";
+import Icon from "@/components/ui/Icon";
+import { Badge, Button, DataRow, Spinner } from "@/components/ui";
 
 type HapiValidation = {
   available: boolean;
@@ -65,108 +66,159 @@ export default function FhirPanel({ patientId }: { patientId: string }) {
   }
 
   return (
-    <section className="mt-6">
-      <button onClick={run} disabled={exporting}
-              className="px-3 py-1.5 text-sm rounded bg-indigo-600 text-white disabled:opacity-50">
-        {exporting ? "Exporting (30-90 s first time)..." : "Export to FHIR + HAPI validate"}
-      </button>
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          variant="primary"
+          icon={exporting ? undefined : "server"}
+          loading={exporting}
+          disabled={exporting}
+          onClick={run}
+        >
+          {exporting
+            ? "Exporting (30-90s on first run)..."
+            : data
+            ? "Re-export & validate"
+            : "Export to FHIR + HAPI validate"}
+        </Button>
+        {data && (
+          <Button icon="download" onClick={download}>
+            Download bundle.json
+          </Button>
+        )}
+      </div>
 
-      {err && <p className="mt-3 text-sm text-red-600">{err}</p>}
+      {err && (
+        <div className="flex items-start gap-2 rounded-lg border border-danger-border bg-danger-soft px-4 py-3 text-xs text-danger">
+          <Icon name="alert-triangle" className="mt-0.5 w-4 h-4 shrink-0" />
+          <span className="break-words">{err}</span>
+        </div>
+      )}
+
+      {exporting && !data && (
+        <div className="flex items-center gap-2 text-xs text-ink-muted">
+          <Spinner className="w-3.5 h-3.5 text-accent" />
+          Generating the FHIR R4 bundle and running local validation...
+        </div>
+      )}
 
       {data && (
-        <>
-          {/* Structural */}
-          <div className="mt-4 rounded border border-indigo-200 bg-indigo-50 p-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-semibold text-indigo-900">FHIR R4 Bundle</h2>
-              <span className={"px-2 py-1 rounded text-xs " +
-                (data.validation.valid ? "bg-emerald-200 text-emerald-900" : "bg-red-200 text-red-900")}>
-                {data.validation.valid ? "VALID" : "INVALID"}
-              </span>
+        <div className="space-y-4">
+          {/* Structural bundle summary */}
+          <div className="rounded-lg border border-line bg-surface-muted/30 p-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold text-ink">FHIR R4 bundle</h3>
+              <Badge tone={data.validation.valid ? "success" : "danger"}>
+                {data.validation.valid ? "Valid" : "Invalid"}
+              </Badge>
             </div>
-            <dl className="mt-3 text-xs grid grid-cols-2 gap-1">
-              <dt className="text-slate-600">Bundle id</dt>
-              <dd className="font-mono">{data.bundle.id}</dd>
-              <dt className="text-slate-600">Entries</dt>
-              <dd>{data.validation.entries}</dd>
-              <dt className="text-slate-600">Profile</dt>
-              <dd>{data.validation.profile}</dd>
-            </dl>
-            <h3 className="mt-3 font-medium text-sm text-slate-700">Resources</h3>
-            <ul className="mt-1 text-xs space-y-0.5">
-              {data.bundle.entry.map((e, i) => (
-                <li key={i} className="font-mono text-slate-700">
-                  {e.resource.resourceType}/<span className="text-slate-400">{e.resource.id.slice(0, 8)}...</span>
-                </li>
-              ))}
-            </ul>
-            <button onClick={download}
-                    className="mt-3 px-3 py-1.5 text-sm rounded bg-indigo-600 text-white">
-              Download bundle.json
-            </button>
+
+            <div className="mt-3 space-y-2">
+              <DataRow label="Bundle ID">
+                <span className="break-all font-mono text-[11px]">{data.bundle.id}</span>
+              </DataRow>
+              <DataRow label="Entries">
+                <span className="num">{data.validation.entries}</span>
+              </DataRow>
+              <DataRow label="Profile">
+                <span className="font-mono text-[11px]">{data.validation.profile}</span>
+              </DataRow>
+            </div>
+
+            {data.validation.issues && data.validation.issues.length > 0 && (
+              <ul className="mt-3 space-y-1 border-t border-line pt-3 text-[11px] text-danger">
+                {data.validation.issues.map((issue, i) => (
+                  <li key={i}>{issue}</li>
+                ))}
+              </ul>
+            )}
+
+            <div className="mt-4 border-t border-line pt-3">
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
+                Resources ({data.bundle.entry.length})
+              </div>
+              <ul className="grid gap-1 sm:grid-cols-2">
+                {data.bundle.entry.map((e, i) => (
+                  <li key={i} className="font-mono text-[11px] text-ink-muted">
+                    {e.resource.resourceType}/
+                    <span className="text-ink-subtle">{e.resource.id.slice(0, 8)}…</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
 
-          {/* HAPI */}
-          <div className="mt-4 rounded border border-slate-200 bg-white p-4">
-            <div className="flex items-center justify-between">
-              <h2 className="font-semibold">HAPI FHIR Validator</h2>
+          {/* HAPI validator */}
+          <div className="rounded-lg border border-line p-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold text-ink">HAPI FHIR validator</h3>
               {data.hapi_validation && (
-                <span className={"px-2 py-1 rounded text-xs " +
-                  (data.hapi_validation.valid
-                    ? "bg-emerald-200 text-emerald-900"
-                    : "bg-amber-200 text-amber-900")}>
-                  {data.hapi_validation.valid ? "PASS" : "ISSUES"}
-                </span>
+                <Badge tone={data.hapi_validation.valid ? "success" : "warning"}>
+                  {data.hapi_validation.valid ? "Pass" : "Issues"}
+                </Badge>
               )}
             </div>
 
             {!data.hapi_validation && (
-              <p className="mt-2 text-xs text-slate-500">
+              <p className="mt-2 text-xs text-ink-muted">
                 Not available (Java or validator_cli.jar missing on server).
               </p>
             )}
 
             {data.hapi_validation && !data.hapi_validation.available && (
-              <p className="mt-2 text-xs text-amber-700">
+              <p className="mt-2 text-xs text-warning">
                 {data.hapi_validation.stderr || "Validator unavailable"}
               </p>
             )}
 
             {data.hapi_validation && data.hapi_validation.available && (
               <>
-                <dl className="mt-3 text-xs grid grid-cols-3 gap-2">
+                <div className="mt-3 grid grid-cols-3 gap-3">
                   <div>
-                    <dt className="text-slate-500">Errors</dt>
-                    <dd className={"text-lg font-mono " +
-                      (data.hapi_validation.error_count === 0 ? "text-emerald-700" : "text-red-700")}>
+                    <div className="text-[11px] text-ink-muted">Errors</div>
+                    <div
+                      className={
+                        "mt-0.5 text-lg font-semibold num " +
+                        (data.hapi_validation.error_count === 0
+                          ? "text-success"
+                          : "text-danger")
+                      }
+                    >
                       {data.hapi_validation.error_count}
-                    </dd>
+                    </div>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Warnings</dt>
-                    <dd className="text-lg font-mono text-slate-700">
+                    <div className="text-[11px] text-ink-muted">Warnings</div>
+                    <div className="mt-0.5 text-lg font-semibold text-ink num">
                       {data.hapi_validation.warning_count}
-                    </dd>
+                    </div>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Info</dt>
-                    <dd className="text-lg font-mono text-slate-500">
+                    <div className="text-[11px] text-ink-muted">Info</div>
+                    <div className="mt-0.5 text-lg font-semibold text-ink-muted num">
                       {data.hapi_validation.info_count}
-                    </dd>
+                    </div>
                   </div>
-                </dl>
+                </div>
 
                 {data.hapi_validation.issues.length > 0 && (
-                  <ul className="mt-3 space-y-1 text-xs max-h-48 overflow-auto">
+                  <ul className="mt-3 max-h-48 space-y-1.5 overflow-auto border-t border-line pt-3 text-[11px]">
                     {data.hapi_validation.issues.map((i, k) => (
-                      <li key={k} className={
-                        i.severity === "error" ? "text-red-700" :
-                        i.severity === "warning" ? "text-amber-700" :
-                        "text-slate-600"
-                      }>
+                      <li
+                        key={k}
+                        className={
+                          i.severity === "error"
+                            ? "text-danger"
+                            : i.severity === "warning"
+                            ? "text-warning"
+                            : "text-ink-muted"
+                        }
+                      >
                         <span className="font-mono">[{i.severity}]</span> {i.diagnostics}
                         {i.location.length > 0 && (
-                          <div className="text-slate-400 ml-4 font-mono">{i.location.join(", ")}</div>
+                          <div className="ml-3 font-mono text-ink-subtle">
+                            {i.location.join(", ")}
+                          </div>
                         )}
                       </li>
                     ))}
@@ -175,7 +227,7 @@ export default function FhirPanel({ patientId }: { patientId: string }) {
               </>
             )}
           </div>
-        </>
+        </div>
       )}
     </section>
   );

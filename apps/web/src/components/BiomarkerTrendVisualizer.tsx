@@ -1,5 +1,7 @@
 "use client";
 import { useState, useMemo } from "react";
+import Icon from "@/components/ui/Icon";
+import { Badge, cx } from "@/components/ui";
 
 export type BiomarkerPoint = {
   date: string;
@@ -41,6 +43,12 @@ type Props = {
   patientId?: string;
 };
 
+const CHART_WIDTH = 640;
+const CHART_HEIGHT = 220;
+const PADDING = { top: 25, right: 30, bottom: 35, left: 45 };
+const INNER_W = CHART_WIDTH - PADDING.left - PADDING.right;
+const INNER_H = CHART_HEIGHT - PADDING.top - PADDING.bottom;
+
 export default function BiomarkerTrendVisualizer({
   categories,
   lang = "en",
@@ -64,31 +72,10 @@ export default function BiomarkerTrendVisualizer({
     );
   }, [categories, selectedId]);
 
-  if (!activeCategory || activeCategory.points.length === 0) {
-    return (
-      <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-slate-400">
-        <span className="text-3xl block mb-2">📈</span>
-        <p className="text-sm">
-          {lang === "en"
-            ? "No biomarker trend data available."
-            : "बायोमार्कर ट्रेंड डेटा उपलब्ध नहीं है।"}
-        </p>
-      </div>
-    );
-  }
+  const isBP = activeCategory?.id === "blood_pressure";
 
-  const isBP = activeCategory.id === "blood_pressure";
-
-  // Calculate SVG scales
-  const chartWidth = 640;
-  const chartHeight = 220;
-  const padding = { top: 25, right: 30, bottom: 35, left: 45 };
-
-  const innerWidth = chartWidth - padding.left - padding.right;
-  const innerHeight = chartHeight - padding.top - padding.bottom;
-
-  // Determine Y-axis min/max
   const { yMin, yMax } = useMemo(() => {
+    if (!activeCategory) return { yMin: 0, yMax: 1 };
     if (isBP) {
       const allVals = activeCategory.points.flatMap((p) => [
         p.systolic || 0,
@@ -96,43 +83,65 @@ export default function BiomarkerTrendVisualizer({
       ]);
       const min = Math.min(...allVals, 60);
       const max = Math.max(...allVals, 160);
-      return { yMin: Math.floor(min / 10) * 10 - 10, yMax: Math.ceil(max / 10) * 10 + 10 };
-    } else {
-      const allVals = activeCategory.points.map((p) => p.value || 0);
-      const min = Math.min(...allVals, activeCategory.reference.optimal_max * 0.7);
-      const max = Math.max(...allVals, activeCategory.reference.danger_min * 1.15);
-      return { yMin: Math.max(0, Math.floor(min * 0.85)), yMax: Math.ceil(max * 1.1) };
+      return {
+        yMin: Math.floor(min / 10) * 10 - 10,
+        yMax: Math.ceil(max / 10) * 10 + 10,
+      };
     }
+    const allVals = activeCategory.points.map((p) => p.value || 0);
+    const min = Math.min(...allVals, activeCategory.reference.optimal_max * 0.7);
+    const max = Math.max(...allVals, activeCategory.reference.danger_min * 1.15);
+    return {
+      yMin: Math.max(0, Math.floor(min * 0.85)),
+      yMax: Math.ceil(max * 1.1),
+    };
   }, [activeCategory, isBP]);
 
   const getY = (val: number) => {
     const range = yMax - yMin || 1;
-    return padding.top + innerHeight - ((val - yMin) / range) * innerHeight;
+    return PADDING.top + INNER_H - ((val - yMin) / range) * INNER_H;
   };
 
   const getX = (index: number) => {
-    const total = activeCategory.points.length;
-    if (total <= 1) return padding.left + innerWidth / 2;
-    return padding.left + (index / (total - 1)) * innerWidth;
+    const total = activeCategory?.points.length ?? 0;
+    if (total <= 1) return PADDING.left + INNER_W / 2;
+    return PADDING.left + (index / (total - 1)) * INNER_W;
   };
 
-  // Generate SVG paths
-  const systolicCoords = useMemo(() => {
+  const primaryCoords = useMemo(() => {
+    if (!activeCategory) return [];
     return activeCategory.points.map((p, i) => ({
       x: getX(i),
       y: getY(isBP ? p.systolic || 0 : p.value || 0),
       point: p,
     }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCategory, isBP, yMin, yMax]);
 
-  const diastolicCoords = useMemo(() => {
-    if (!isBP) return [];
+  const secondaryCoords = useMemo(() => {
+    if (!activeCategory || !isBP) return [];
     return activeCategory.points.map((p, i) => ({
       x: getX(i),
       y: getY(p.diastolic || 0),
       point: p,
     }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeCategory, isBP, yMin, yMax]);
+
+  if (!activeCategory || activeCategory.points.length === 0) {
+    return (
+      <div className="card flex flex-col items-center justify-center px-6 py-12 text-center">
+        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg bg-surface-muted text-ink-muted">
+          <Icon name="activity" className="w-5 h-5" />
+        </div>
+        <p className="text-sm text-ink-muted">
+          {lang === "en"
+            ? "No biomarker trend data available."
+            : "बायोमार्कर ट्रेंड डेटा उपलब्ध नहीं है।"}
+        </p>
+      </div>
+    );
+  }
 
   const makeLinePath = (coords: Array<{ x: number; y: number }>) => {
     if (coords.length === 0) return "";
@@ -143,38 +152,38 @@ export default function BiomarkerTrendVisualizer({
 
   const makeAreaPath = (coords: Array<{ x: number; y: number }>) => {
     if (coords.length === 0) return "";
-    const bottom = padding.top + innerHeight;
+    const bottom = PADDING.top + INNER_H;
     const line = coords.reduce((acc, curr, idx) => {
       return idx === 0 ? `M ${curr.x} ${curr.y}` : `${acc} L ${curr.x} ${curr.y}`;
     }, "");
     return `${line} L ${coords[coords.length - 1].x} ${bottom} L ${coords[0].x} ${bottom} Z`;
   };
 
-  // Y-axis ticks
   const yTicks = [yMin, Math.round((yMin + yMax) / 2), yMax];
+  const statusDot =
+    activeCategory.alert_level === "controlled" || activeCategory.alert_level === "optimal"
+      ? "bg-success"
+      : activeCategory.alert_level === "caution"
+      ? "bg-warning"
+      : "bg-danger";
 
   return (
-    <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-6">
-      {/* Category Pills Header */}
-      <div className="flex items-center justify-between gap-3 flex-wrap pb-4 border-b border-slate-100 dark:border-slate-800">
+    <div className="card space-y-5 p-5">
+      {/* Header + category switcher */}
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
         <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-              {lang === "en" ? "Longitudinal Biomarker Trends" : "बायोमार्कर ट्रेंड विश्लेषण"}
-            </h3>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900">
-              {lang === "en" ? "Multi-Visit Trajectory" : "मल्टी-विजिट ट्रेंड"}
-            </span>
-          </div>
-          <p className="mt-0.5 text-xs text-slate-500">
+          <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
+            <Icon name="activity" className="w-4 h-4 text-ink-muted" />
+            {lang === "en" ? "Longitudinal biomarker trends" : "बायोमार्कर ट्रेंड विश्लेषण"}
+          </h3>
+          <p className="mt-0.5 text-xs text-ink-muted">
             {lang === "en"
-              ? "Longitudinal observations with clinical threshold analysis and anomaly detection."
+              ? "Longitudinal observations with clinical threshold analysis."
               : "चिकित्सीय सीमा और परिवर्तन दर के साथ स्वास्थ्य रुझान।"}
           </p>
         </div>
 
-        {/* Category switcher */}
-        <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 overflow-x-auto max-w-full">
+        <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-line bg-surface-muted/60 p-0.5">
           {categories.map((c) => (
             <button
               key={c.id}
@@ -183,231 +192,207 @@ export default function BiomarkerTrendVisualizer({
                 setSelectedId(c.id);
                 setHoveredPoint(null);
               }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
-                selectedId === c.id
-                  ? "bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm"
-                  : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-              }`}
+              className={cx(
+                "whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors",
+                activeCategory.id === c.id
+                  ? "bg-surface text-accent shadow-card"
+                  : "text-ink-muted hover:text-ink"
+              )}
             >
-              <span>{c.icon}</span>
-              <span>{lang === "en" ? c.title_en : c.title_hi}</span>
+              {lang === "en" ? c.title_en : c.title_hi}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Metric Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
-          <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            {lang === "en" ? "Latest Value" : "वर्तमान मान"}
+      {/* Summary metrics */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-lg border border-line bg-surface-muted/30 px-3.5 py-3">
+          <div className="text-[11px] font-medium text-ink-muted">
+            {lang === "en" ? "Latest value" : "वर्तमान मान"}
           </div>
-          <div className="mt-1 text-lg font-bold text-slate-900 dark:text-white">
+          <div className="mt-1 text-base font-semibold text-ink num">
             {activeCategory.latest}
           </div>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
-          <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            {lang === "en" ? "Initial Baseline" : "आरंभिक आधार"}
+        <div className="rounded-lg border border-line bg-surface-muted/30 px-3.5 py-3">
+          <div className="text-[11px] font-medium text-ink-muted">
+            {lang === "en" ? "Initial baseline" : "आरंभिक आधार"}
           </div>
-          <div className="mt-1 text-lg font-bold text-slate-700 dark:text-slate-300">
+          <div className="mt-1 text-base font-semibold text-ink-muted num">
             {activeCategory.baseline}
           </div>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
-          <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            {lang === "en" ? "Net Change (Delta)" : "कुल बदलाव"}
+        <div className="rounded-lg border border-line bg-surface-muted/30 px-3.5 py-3">
+          <div className="text-[11px] font-medium text-ink-muted">
+            {lang === "en" ? "Net change" : "कुल बदलाव"}
           </div>
           <div
-            className={`mt-1 text-lg font-bold ${
+            className={cx(
+              "mt-1 text-base font-semibold num",
               activeCategory.trajectory === "falling"
-                ? "text-emerald-600 dark:text-emerald-400"
+                ? "text-success"
                 : activeCategory.trajectory === "rising"
-                ? "text-amber-600 dark:text-amber-400"
-                : "text-slate-700 dark:text-slate-300"
-            }`}
+                ? "text-warning"
+                : "text-ink"
+            )}
           >
             {activeCategory.delta}
           </div>
         </div>
 
-        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-100 dark:border-slate-800">
-          <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-            {lang === "en" ? "Clinical Status" : "क्लिनिकल स्थिति"}
+        <div className="rounded-lg border border-line bg-surface-muted/30 px-3.5 py-3">
+          <div className="text-[11px] font-medium text-ink-muted">
+            {lang === "en" ? "Clinical status" : "क्लिनिकल स्थिति"}
           </div>
-          <div className="mt-1 flex items-center gap-1.5">
-            <span
-              className={`w-2 h-2 rounded-full ${
-                activeCategory.alert_level === "controlled" || activeCategory.alert_level === "optimal"
-                  ? "bg-emerald-500"
-                  : activeCategory.alert_level === "caution"
-                  ? "bg-amber-500"
-                  : "bg-rose-500 animate-pulse"
-              }`}
-            />
-            <span className="text-sm font-bold text-slate-900 dark:text-white capitalize">
+          <div className="mt-1.5 flex items-center gap-2">
+            <span className={cx("h-2 w-2 rounded-full", statusDot)} />
+            <span className="text-sm font-semibold capitalize text-ink">
               {activeCategory.alert_level}
             </span>
           </div>
         </div>
       </div>
 
-      {/* The Interactive SVG Chart */}
-      <div className="relative rounded-2xl bg-slate-50/70 dark:bg-slate-950/70 border border-slate-100 dark:border-slate-800/80 p-2 sm:p-4 overflow-hidden">
-        {/* Legend */}
-        <div className="flex items-center justify-end gap-4 text-[11px] text-slate-500 mb-2 px-2">
+      {/* Chart */}
+      <div className="relative overflow-hidden rounded-lg border border-line bg-surface-muted/30 p-2 sm:p-4">
+        <div className="mb-2 flex flex-wrap items-center justify-end gap-4 px-2 text-[11px] text-ink-muted">
           {isBP ? (
             <>
               <div className="flex items-center gap-1.5">
-                <span className="w-3 h-1 rounded-full bg-blue-600" />
-                <span>Systolic (Max)</span>
+                <span className="h-1 w-3 rounded-full bg-accent" />
+                <span>Systolic</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-3 h-1 rounded-full bg-cyan-500" />
-                <span>Diastolic (Min)</span>
+                <span className="h-1 w-3 rounded-full bg-success" />
+                <span>Diastolic</span>
               </div>
             </>
           ) : (
             <div className="flex items-center gap-1.5">
-              <span className="w-3 h-1 rounded-full bg-blue-600" />
+              <span className="h-1 w-3 rounded-full bg-accent" />
               <span>{activeCategory.title_en}</span>
             </div>
           )}
           <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded bg-emerald-500/20 border border-emerald-500/40" />
-            <span>Target Zone</span>
+            <span className="h-2.5 w-2.5 rounded-sm border border-success-border bg-success-soft" />
+            <span>Target zone</span>
           </div>
         </div>
 
         <svg
-          viewBox={`0 0 ${chartWidth} ${chartHeight}`}
-          className="w-full h-auto overflow-visible select-none"
+          viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+          className="h-auto w-full select-none overflow-visible"
         >
-          <defs>
-            {/* Gradients */}
-            <linearGradient id="blueGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.35" />
-              <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.0" />
-            </linearGradient>
-            <linearGradient id="cyanGradient" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.25" />
-              <stop offset="100%" stopColor="#06b6d4" stopOpacity="0.0" />
-            </linearGradient>
-          </defs>
-
-          {/* Shaded Target / Normal Clinical Band */}
+          {/* Target band */}
           {activeCategory.reference && (
             <rect
-              x={padding.left}
+              x={PADDING.left}
               y={getY(activeCategory.reference.optimal_max)}
-              width={innerWidth}
+              width={INNER_W}
               height={Math.max(
                 4,
                 getY(activeCategory.reference.optimal_max * 0.7) -
                   getY(activeCategory.reference.optimal_max)
               )}
-              fill="rgba(16, 185, 129, 0.08)"
+              fill="#0E7A5F"
+              opacity="0.07"
             />
           )}
 
-          {/* Danger / Alert Threshold Line (Dashed) */}
+          {/* Danger threshold */}
           {activeCategory.reference?.danger_min && (
             <line
-              x1={padding.left}
+              x1={PADDING.left}
               y1={getY(activeCategory.reference.danger_min)}
-              x2={padding.left + innerWidth}
+              x2={PADDING.left + INNER_W}
               y2={getY(activeCategory.reference.danger_min)}
-              stroke="#f43f5e"
+              stroke="#B42318"
               strokeDasharray="4 4"
               strokeWidth="1.2"
-              opacity="0.6"
+              opacity="0.55"
             />
           )}
 
-          {/* Grid lines & Y-ticks */}
+          {/* Grid + Y ticks */}
           {yTicks.map((tick, i) => (
             <g key={i}>
               <line
-                x1={padding.left}
+                x1={PADDING.left}
                 y1={getY(tick)}
-                x2={padding.left + innerWidth}
+                x2={PADDING.left + INNER_W}
                 y2={getY(tick)}
-                stroke="currentColor"
-                className="text-slate-200 dark:text-slate-800"
+                stroke="#E2E7EC"
                 strokeDasharray="2 3"
                 strokeWidth="1"
               />
               <text
-                x={padding.left - 8}
+                x={PADDING.left - 8}
                 y={getY(tick) + 3}
                 textAnchor="end"
-                className="text-[10px] fill-slate-400 font-mono"
+                className="fill-[#8A94A3] font-mono text-[10px]"
               >
                 {tick}
               </text>
             </g>
           ))}
 
-          {/* Area fill */}
+          {/* Area fills */}
           {isBP ? (
             <>
-              <path d={makeAreaPath(systolicCoords)} fill="url(#blueGradient)" />
-              <path d={makeAreaPath(diastolicCoords)} fill="url(#cyanGradient)" />
+              <path d={makeAreaPath(primaryCoords)} fill="#0F5E8C" opacity="0.10" />
+              <path d={makeAreaPath(secondaryCoords)} fill="#0E7A5F" opacity="0.08" />
             </>
           ) : (
-            <path d={makeAreaPath(systolicCoords)} fill="url(#blueGradient)" />
+            <path d={makeAreaPath(primaryCoords)} fill="#0F5E8C" opacity="0.10" />
           )}
 
-          {/* Primary Line */}
+          {/* Primary line */}
           <path
-            d={makeLinePath(systolicCoords)}
+            d={makeLinePath(primaryCoords)}
             fill="none"
-            stroke="#2563eb"
+            stroke="#0F5E8C"
             strokeWidth="2.5"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
 
-          {/* Secondary Line (for Diastolic BP) */}
+          {/* Secondary line */}
           {isBP && (
             <path
-              d={makeLinePath(diastolicCoords)}
+              d={makeLinePath(secondaryCoords)}
               fill="none"
-              stroke="#06b6d4"
+              stroke="#0E7A5F"
               strokeWidth="2.5"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
           )}
 
-          {/* X-axis date labels */}
-          {activeCategory.points.map((p, idx) => {
-            const x = getX(idx);
-            const dateLabel = new Date(p.date).toLocaleDateString(undefined, {
-              month: "short",
-              day: "numeric",
-            });
-            return (
-              <text
-                key={idx}
-                x={x}
-                y={padding.top + innerHeight + 18}
-                textAnchor="middle"
-                className="text-[10px] fill-slate-400 font-mono"
-              >
-                {dateLabel}
-              </text>
-            );
-          })}
+          {/* X-axis labels */}
+          {activeCategory.points.map((p, idx) => (
+            <text
+              key={idx}
+              x={getX(idx)}
+              y={PADDING.top + INNER_H + 18}
+              textAnchor="middle"
+              className="fill-[#8A94A3] font-mono text-[10px]"
+            >
+              {new Date(p.date).toLocaleDateString(undefined, {
+                month: "short",
+                day: "numeric",
+              })}
+            </text>
+          ))}
 
-          {/* Interactive Data Point Markers */}
-          {systolicCoords.map((coord, idx) => {
+          {/* Primary markers */}
+          {primaryCoords.map((coord, idx) => {
             const isHovered = hoveredPoint?.index === idx;
             return (
               <g
-                key={`sys-${idx}`}
+                key={`primary-${idx}`}
                 className="cursor-pointer"
                 onMouseEnter={() =>
                   setHoveredPoint({
@@ -420,31 +405,32 @@ export default function BiomarkerTrendVisualizer({
                 }
                 onMouseLeave={() => setHoveredPoint(null)}
               >
-                {/* Outer halo */}
                 <circle
                   cx={coord.x}
                   cy={coord.y}
                   r={isHovered ? 8 : 5}
-                  className="fill-blue-600 transition-all duration-150"
-                  opacity={isHovered ? 0.3 : 0}
+                  fill="#0F5E8C"
+                  opacity={isHovered ? 0.2 : 0}
                 />
-                {/* Node */}
                 <circle
                   cx={coord.x}
                   cy={coord.y}
                   r={isHovered ? 5 : 3.5}
-                  className="fill-blue-600 stroke-white dark:stroke-slate-900 stroke-2"
+                  fill="#0F5E8C"
+                  stroke="#FFFFFF"
+                  strokeWidth="2"
                 />
               </g>
             );
           })}
 
+          {/* Secondary markers */}
           {isBP &&
-            diastolicCoords.map((coord, idx) => {
+            secondaryCoords.map((coord, idx) => {
               const isHovered = hoveredPoint?.index === idx;
               return (
                 <g
-                  key={`dia-${idx}`}
+                  key={`secondary-${idx}`}
                   className="cursor-pointer"
                   onMouseEnter={() =>
                     setHoveredPoint({
@@ -461,68 +447,68 @@ export default function BiomarkerTrendVisualizer({
                     cx={coord.x}
                     cy={coord.y}
                     r={isHovered ? 8 : 5}
-                    className="fill-cyan-500 transition-all duration-150"
-                    opacity={isHovered ? 0.3 : 0}
+                    fill="#0E7A5F"
+                    opacity={isHovered ? 0.2 : 0}
                   />
                   <circle
                     cx={coord.x}
                     cy={coord.y}
                     r={isHovered ? 5 : 3.5}
-                    className="fill-cyan-500 stroke-white dark:stroke-slate-900 stroke-2"
+                    fill="#0E7A5F"
+                    stroke="#FFFFFF"
+                    strokeWidth="2"
                   />
                 </g>
               );
             })}
         </svg>
 
-        {/* Hover Tooltip Overlay */}
         {hoveredPoint && (
           <div
-            className="absolute pointer-events-none z-20 px-3 py-2 rounded-xl bg-slate-900/95 dark:bg-white/95 text-white dark:text-slate-900 shadow-xl text-xs space-y-0.5 -translate-x-1/2 -translate-y-full transition-transform"
+            className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-full space-y-0.5 rounded-lg bg-ink px-3 py-2 text-xs text-white shadow-raised"
             style={{
-              left: `${(hoveredPoint.x / chartWidth) * 100}%`,
-              top: `${Math.max(10, (hoveredPoint.y / chartHeight) * 100 - 8)}%`,
+              left: `${(hoveredPoint.x / CHART_WIDTH) * 100}%`,
+              top: `${Math.max(10, (hoveredPoint.y / CHART_HEIGHT) * 100 - 8)}%`,
             }}
           >
-            <div className="font-mono text-[10px] text-slate-300 dark:text-slate-600">
+            <div className="font-mono text-[10px] text-white/60">
               {new Date(hoveredPoint.data.date).toLocaleDateString()}
             </div>
-            <div className="font-bold text-sm">
+            <div className="text-sm font-semibold num">
               {isBP
                 ? `${hoveredPoint.data.systolic}/${hoveredPoint.data.diastolic} mmHg`
                 : `${hoveredPoint.data.value} ${activeCategory.unit}`}
             </div>
-            <div className="text-[10px] font-semibold text-emerald-400 dark:text-emerald-700">
+            <div className="text-[10px] font-medium text-white/75">
               {hoveredPoint.data.status}
             </div>
             {hoveredPoint.data.notes && (
-              <div className="text-[10px] opacity-75">{hoveredPoint.data.notes}</div>
+              <div className="text-[10px] text-white/60">{hoveredPoint.data.notes}</div>
             )}
           </div>
         )}
       </div>
 
-      {/* Clinical Interpretation & Recommendations */}
-      <div className="rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 p-4 space-y-3">
+      {/* Interpretation */}
+      <div className="rounded-lg border border-line bg-surface-muted/30 p-4">
         <div className="flex items-start gap-3">
-          <span className="p-1.5 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 text-sm shrink-0">
-            💡
+          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-accent-border bg-accent-soft text-accent">
+            <Icon name="info" className="w-4 h-4" />
           </span>
-          <div className="flex-1">
-            <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-              {lang === "en" ? "Clinical Trajectory Insights" : "चिकित्सीय रुझान विश्लेषण"}
+          <div className="min-w-0 flex-1">
+            <h4 className="text-xs font-semibold text-ink">
+              {lang === "en" ? "Clinical trajectory insight" : "चिकित्सीय रुझान विश्लेषण"}
             </h4>
-            <p className="mt-1 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+            <p className="mt-1 text-xs leading-5 text-ink-muted">
               {lang === "en"
                 ? activeCategory.interpretation_en
                 : activeCategory.interpretation_hi}
             </p>
-
-            <div className="mt-2.5 flex items-center gap-2 flex-wrap text-xs">
-              <span className="font-bold text-slate-900 dark:text-white">
-                {lang === "en" ? "Action Plan:" : "कार्य योजना:"}
+            <div className="mt-2 flex flex-wrap items-baseline gap-1.5 text-xs">
+              <span className="font-semibold text-ink">
+                {lang === "en" ? "Action plan:" : "कार्य योजना:"}
               </span>
-              <span className="text-slate-600 dark:text-slate-400">
+              <span className="text-ink-muted">
                 {lang === "en"
                   ? activeCategory.recommendation_en
                   : activeCategory.recommendation_hi}
@@ -531,20 +517,18 @@ export default function BiomarkerTrendVisualizer({
           </div>
         </div>
 
-        {/* Reference Range Bar */}
-        <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/60 flex items-center justify-between text-[11px] text-slate-500 flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2.5 text-[11px] text-ink-muted">
           <span>
-            <strong>{lang === "en" ? "Threshold Guidelines" : "मानक दिशानिर्देश"}:</strong>{" "}
+            <span className="font-medium text-ink">
+              {lang === "en" ? "Threshold guidelines: " : "मानक दिशानिर्देश: "}
+            </span>
             {lang === "en"
               ? activeCategory.reference.label_en
               : activeCategory.reference.label_hi}
           </span>
-          <span className="font-mono text-[10px]">
-            Unit: {activeCategory.unit}
-          </span>
+          <Badge mono>Unit: {activeCategory.unit}</Badge>
         </div>
       </div>
     </div>
   );
 }
-

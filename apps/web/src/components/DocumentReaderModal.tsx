@@ -6,6 +6,8 @@ import {
   speakWithBrowserFallback,
   stopBrowserSpeech,
 } from "@/lib/languages";
+import Icon from "@/components/ui/Icon";
+import { Badge, Button, LoadingState, cx } from "@/components/ui";
 
 type Region = {
   text: string;
@@ -119,6 +121,15 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
   }, [documentId]);
 
   useEffect(() => {
+    if (!documentId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [documentId, onClose]);
+
+  useEffect(() => {
     if (!imgRef.current) return;
     const ro = new ResizeObserver(() => {
       if (imgRef.current) setDisplayedWidth(imgRef.current.clientWidth);
@@ -188,109 +199,109 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[2px]"
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
     >
       <div
-        className="w-full max-w-4xl max-h-[88vh] rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden"
-        onClick={e => e.stopPropagation()}
+        className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-card border border-line bg-surface shadow-dialog"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-4">
+        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white truncate">
-                {doc?.filename || (isHi ? "दस्तावेज़ लोड हो रहा है..." : "Loading document...")}
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="truncate text-base font-semibold text-ink">
+                {doc?.filename ||
+                  (isHi ? "दस्तावेज़ लोड हो रहा है..." : "Loading document...")}
               </h2>
-              {doc?.document_type && (
-                <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                  {doc.document_type}
-                </span>
-              )}
+              {doc?.document_type && <Badge mono>{doc.document_type}</Badge>}
               {doc?.needs_review && (
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                <Badge tone="warning">
                   {isHi ? "डॉक्टर समीक्षा आवश्यक" : "Needs clinician review"}
-                </span>
+                </Badge>
               )}
             </div>
             {doc && (
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {new Date(doc.uploaded_at).toLocaleString()} · {(doc.size_bytes / 1024).toFixed(1)} KB
+              <p className="mt-1 text-xs text-ink-muted">
+                {new Date(doc.uploaded_at).toLocaleString()} ·{" "}
+                {(doc.size_bytes / 1024).toFixed(1)} KB
                 {doc.verified_confidence != null &&
                   ` · AI ${Math.round(doc.verified_confidence * 100)}%`}
               </p>
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
             {rawText && (
-              <button
-                type="button"
+              <Button
+                size="sm"
+                variant={speaking ? "primary" : "secondary"}
+                icon={speaking ? "x" : "activity"}
                 onClick={readAloud}
-                className={
-                  "px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors " +
-                  (speaking
-                    ? "border-indigo-500 bg-indigo-600 text-white"
-                    : "border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800")
-                }
               >
                 {speaking
-                  ? (isHi ? "⏹ रोकें" : "⏹ Stop")
-                  : (isHi ? "🔊 सुनें" : "🔊 Read Aloud")}
-              </button>
+                  ? isHi
+                    ? "रोकें"
+                    : "Stop"
+                  : isHi
+                  ? "सुनें"
+                  : "Read aloud"}
+              </Button>
             )}
             <button
               type="button"
               onClick={onClose}
-              className="w-8 h-8 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white flex items-center justify-center text-sm"
+              className="rounded-md p-1 text-ink-subtle transition-colors hover:bg-surface-muted hover:text-ink"
               aria-label="Close"
             >
-              ✕
+              <Icon name="x" className="w-4 h-4" />
             </button>
           </div>
         </div>
 
         {/* Tabs */}
         {doc && (
-          <div className="px-6 pt-3 flex items-center gap-2 border-b border-slate-100 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={() => setActiveTab("read")}
-              className={
-                "px-3 py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors " +
-                (activeTab === "read"
-                  ? "border-indigo-600 text-indigo-600 dark:text-indigo-400"
-                  : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200")
-              }
-            >
-              {isHi ? "सत्यापित विवरण व पाठ" : "Read Extracted & Verified Text"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("scan")}
-              className={
-                "px-3 py-2 text-xs sm:text-sm font-medium border-b-2 transition-colors " +
-                (activeTab === "scan"
-                  ? "border-indigo-600 text-indigo-600 dark:text-indigo-400"
-                  : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200")
-              }
-            >
-              {isHi ? "मूल स्कैन व OCR बॉक्स" : "Original Scan + OCR Boxes"}
-            </button>
+          <div className="flex items-center gap-1 border-b border-line px-5">
+            {(
+              [
+                {
+                  key: "read",
+                  label: isHi ? "सत्यापित विवरण व पाठ" : "Extracted & verified text",
+                },
+                {
+                  key: "scan",
+                  label: isHi ? "मूल स्कैन व OCR बॉक्स" : "Original scan + OCR boxes",
+                },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setActiveTab(t.key)}
+                className={cx(
+                  "relative px-3 py-2.5 text-[13px] font-medium transition-colors",
+                  activeTab === t.key
+                    ? "text-accent"
+                    : "text-ink-muted hover:text-ink"
+                )}
+              >
+                {t.label}
+                {activeTab === t.key && (
+                  <span className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-accent" />
+                )}
+              </button>
+            ))}
           </div>
         )}
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-4">
-          {loading && (
-            <div className="py-12 flex items-center justify-center gap-2 text-sm text-slate-500">
-              <span className="w-4 h-4 rounded-full border-2 border-slate-300 border-t-indigo-500 animate-spin" />
-              {isHi ? "रिपोर्ट खोली जा रही है..." : "Opening document..."}
-            </div>
-          )}
+        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          {loading && <LoadingState label={isHi ? "रिपोर्ट खोली जा रही है..." : "Opening document..."} />}
 
           {err && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+            <div className="rounded-lg border border-danger-border bg-danger-soft px-4 py-3 text-xs text-danger">
               {err}
             </div>
           )}
@@ -298,20 +309,22 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
           {doc && activeTab === "read" && (
             <div className="space-y-4">
               {fields && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   {fields.medications && fields.medications.length > 0 && (
-                    <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20 p-4">
-                      <div className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 mb-2">
-                        {isHi ? "दवाइयां (Medications)" : "Extracted Medications"}
+                    <div className="rounded-lg border border-success-border bg-success-soft/50 p-4">
+                      <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-success">
+                        {isHi ? "दवाइयां (Medications)" : "Extracted medications"}
                       </div>
-                      <ul className="space-y-1.5 text-xs text-slate-800 dark:text-slate-200">
+                      <ul className="space-y-1.5 text-xs text-ink">
                         {fields.medications.map((m, i) => (
                           <li key={i} className="flex items-center justify-between gap-2">
                             <span className="font-medium">
                               {m.brand || m.generic || "Unknown"}
-                              {m.generic && m.brand && m.generic !== m.brand ? ` (${m.generic})` : ""}
+                              {m.generic && m.brand && m.generic !== m.brand
+                                ? ` (${m.generic})`
+                                : ""}
                             </span>
-                            <span className="font-mono text-[11px] text-slate-500">
+                            <span className="font-mono text-[11px] text-ink-muted">
                               {[m.dose, m.frequency, m.duration].filter(Boolean).join(" · ")}
                             </span>
                           </li>
@@ -323,35 +336,29 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                   {((fields.complaints && fields.complaints.length > 0) ||
                     (fields.diagnoses && fields.diagnoses.length > 0) ||
                     (fields.allergies && fields.allergies.length > 0)) && (
-                    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4 space-y-2 text-xs">
+                    <div className="space-y-2 rounded-lg border border-line bg-surface-muted/30 p-4 text-xs">
                       {fields.complaints && fields.complaints.length > 0 && (
                         <div>
-                          <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          <span className="font-semibold text-ink">
                             {isHi ? "लक्षण: " : "Complaints: "}
                           </span>
-                          <span className="text-slate-600 dark:text-slate-400">
-                            {fields.complaints.join(", ")}
-                          </span>
+                          <span className="text-ink-muted">{fields.complaints.join(", ")}</span>
                         </div>
                       )}
                       {fields.diagnoses && fields.diagnoses.length > 0 && (
                         <div>
-                          <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          <span className="font-semibold text-ink">
                             {isHi ? "निदान: " : "Diagnoses: "}
                           </span>
-                          <span className="text-slate-600 dark:text-slate-400">
-                            {fields.diagnoses.join(", ")}
-                          </span>
+                          <span className="text-ink-muted">{fields.diagnoses.join(", ")}</span>
                         </div>
                       )}
                       {fields.allergies && fields.allergies.length > 0 && (
                         <div>
-                          <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          <span className="font-semibold text-ink">
                             {isHi ? "एलर्जी: " : "Allergies: "}
                           </span>
-                          <span className="text-slate-600 dark:text-slate-400">
-                            {fields.allergies.join(", ")}
-                          </span>
+                          <span className="text-ink-muted">{fields.allergies.join(", ")}</span>
                         </div>
                       )}
                     </div>
@@ -360,15 +367,18 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
               )}
 
               {fields?.investigations && fields.investigations.length > 0 && (
-                <div className="rounded-2xl border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-4">
-                  <div className="text-xs font-bold uppercase tracking-wider text-blue-800 dark:text-blue-300 mb-2">
-                    {isHi ? "जांच परिणाम (Investigations)" : "Lab Investigations"}
+                <div className="rounded-lg border border-accent-border bg-accent-soft/40 p-4">
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-accent">
+                    {isHi ? "जांच परिणाम" : "Lab investigations"}
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
                     {fields.investigations.map((inv, idx) => (
-                      <div key={idx} className="flex justify-between gap-2 bg-white dark:bg-slate-900 px-3 py-2 rounded-xl border border-blue-100 dark:border-blue-900/50">
-                        <span className="font-medium text-slate-800 dark:text-slate-200">{inv.name}</span>
-                        <span className="font-mono text-slate-600 dark:text-slate-400">
+                      <div
+                        key={idx}
+                        className="flex justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-2"
+                      >
+                        <span className="font-medium text-ink">{inv.name}</span>
+                        <span className="font-mono text-ink-muted">
                           {inv.value} {inv.unit || ""}
                         </span>
                       </div>
@@ -378,23 +388,31 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
               )}
 
               {doc.verified_text ? (
-                <div className="rounded-2xl border border-purple-200 dark:border-purple-900 bg-purple-50/50 dark:bg-purple-950/20 p-4">
-                  <div className="text-xs font-semibold text-purple-900 dark:text-purple-300 mb-2">
-                    {isHi ? "MedGemma सत्यापित पाठ" : "AI-Verified Document Text (MedGemma)"}
+                <div className="rounded-lg border border-accent-border bg-accent-soft/40 p-4">
+                  <div className="mb-2 text-xs font-semibold text-accent">
+                    {isHi
+                      ? "AI-सत्यापित पाठ"
+                      : "AI-verified document text"}
                   </div>
-                  <pre className="text-xs whitespace-pre-wrap font-mono text-slate-800 dark:text-slate-200 leading-relaxed">
+                  <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-ink">
                     {doc.verified_text}
                   </pre>
                 </div>
               ) : null}
 
-              {doc.pages?.map(p => (
-                <div key={p.page} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4">
-                  <div className="text-xs text-slate-500 mb-2">
-                    {isHi ? `पृष्ठ ${p.page} (PaddleOCR पाठ)` : `Page ${p.page} (PaddleOCR Raw Text)`}
-                    {p.mean_confidence != null && ` · conf ${p.mean_confidence.toFixed(2)}`}
+              {doc.pages?.map((p) => (
+                <div
+                  key={p.page}
+                  className="rounded-lg border border-line bg-surface-muted/30 p-4"
+                >
+                  <div className="mb-2 text-[11px] font-medium text-ink-muted">
+                    {isHi
+                      ? `पृष्ठ ${p.page} (OCR पाठ)`
+                      : `Page ${p.page} · OCR raw text`}
+                    {p.mean_confidence != null &&
+                      ` · conf ${p.mean_confidence.toFixed(2)}`}
                   </div>
-                  <pre className="text-xs whitespace-pre-wrap font-mono text-slate-700 dark:text-slate-300 leading-relaxed">
+                  <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-ink-muted">
                     {p.text || (isHi ? "कोई पाठ उपलब्ध नहीं" : "No OCR text recorded.")}
                   </pre>
                 </div>
@@ -410,21 +428,22 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                     <iframe
                       src={doc.file_url}
                       title={doc.filename}
-                      className="w-full h-[55vh] rounded-xl border border-slate-200 dark:border-slate-800"
+                      className="h-[55vh] w-full rounded-lg border border-line"
                     />
                     <a
                       href={doc.file_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-block text-xs text-indigo-600 hover:underline"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
                     >
-                      {isHi ? "नई टैब में PDF खोलें ↗" : "Open PDF in new tab ↗"}
+                      {isHi ? "नई टैब में PDF खोलें" : "Open PDF in new tab"}
+                      <Icon name="chevron-right" className="w-3 h-3" />
                     </a>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
                     <div className="lg:col-span-2">
-                      <div className="relative rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-slate-100">
+                      <div className="relative overflow-hidden rounded-lg border border-line bg-surface-muted">
                         <img
                           ref={imgRef}
                           src={doc.file_url}
@@ -437,13 +456,13 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                             });
                             setDisplayedWidth(imgRef.current.clientWidth);
                           }}
-                          className="w-full h-auto block"
+                          className="block h-auto w-full"
                         />
                         {imgSize &&
                           regions.map((r, idx) => {
                             if (!r.bbox || r.bbox.length < 3) return null;
-                            const xs = r.bbox.map(pt => pt[0]);
-                            const ys = r.bbox.map(pt => pt[1]);
+                            const xs = r.bbox.map((pt) => pt[0]);
+                            const ys = r.bbox.map((pt) => pt[1]);
                             const x = Math.min(...xs) * scale;
                             const y = Math.min(...ys) * scale;
                             const w = (Math.max(...xs) - Math.min(...xs)) * scale;
@@ -455,14 +474,14 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                                 key={idx}
                                 onMouseEnter={() => setHoveredIdx(idx)}
                                 onMouseLeave={() => setHoveredIdx(null)}
-                                className={
-                                  "absolute border-2 cursor-pointer " +
-                                  (isHover
-                                    ? "border-blue-600 bg-blue-300/30"
+                                className={cx(
+                                  "absolute cursor-pointer border-2 transition-colors",
+                                  isHover
+                                    ? "border-accent bg-accent/20"
                                     : isLowConf
-                                    ? "border-amber-500 bg-amber-200/20"
-                                    : "border-blue-400/40 hover:border-blue-500")
-                                }
+                                    ? "border-warning bg-warning/10"
+                                    : "border-accent/40 hover:border-accent"
+                                )}
                                 style={{ left: x, top: y, width: w, height: h }}
                                 title={r.text}
                               />
@@ -470,28 +489,32 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                           })}
                       </div>
                     </div>
-                    <div className="lg:col-span-1 max-h-[55vh] overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
-                      <div className="sticky top-0 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                        OCR Regions ({regions.length})
+                    <div className="max-h-[55vh] overflow-auto rounded-lg border border-line bg-surface">
+                      <div className="sticky top-0 border-b border-line bg-surface-muted/60 px-3 py-2 text-[11px] font-semibold text-ink-muted">
+                        OCR regions ({regions.length})
                       </div>
-                      <ul className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      <ul className="divide-y divide-line text-xs">
                         {regions.map((r, idx) => (
                           <li
                             key={idx}
                             onMouseEnter={() => setHoveredIdx(idx)}
                             onMouseLeave={() => setHoveredIdx(null)}
-                            className={
-                              "p-2 cursor-pointer " +
-                              (hoveredIdx === idx
-                                ? "bg-blue-50 dark:bg-blue-950/40"
-                                : "hover:bg-slate-50 dark:hover:bg-slate-900")
-                            }
+                            className={cx(
+                              "cursor-pointer p-2.5",
+                              hoveredIdx === idx ? "bg-accent-soft" : "hover:bg-surface-muted/50"
+                            )}
                           >
-                            <div className="flex justify-between font-mono text-[10px] text-slate-400">
-                              <span>[{r.confidence.toFixed(2)}]</span>
+                            <div className="flex justify-between font-mono text-[10px] text-ink-subtle">
+                              <span
+                                className={
+                                  r.confidence < 0.7 ? "text-warning" : undefined
+                                }
+                              >
+                                [{r.confidence.toFixed(2)}]
+                              </span>
                               <span>#{idx}</span>
                             </div>
-                            <div className="text-slate-700 dark:text-slate-200 mt-0.5">{r.text}</div>
+                            <div className="mt-0.5 text-ink">{r.text}</div>
                           </li>
                         ))}
                       </ul>
@@ -499,8 +522,10 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                   </div>
                 )
               ) : (
-                <p className="text-sm text-slate-500">
-                  {isHi ? "मूल फ़ाइल उपलब्ध नहीं है।" : "Original file preview not available."}
+                <p className="text-sm text-ink-muted">
+                  {isHi
+                    ? "मूल फ़ाइल उपलब्ध नहीं है।"
+                    : "Original file preview not available."}
                 </p>
               )}
             </div>

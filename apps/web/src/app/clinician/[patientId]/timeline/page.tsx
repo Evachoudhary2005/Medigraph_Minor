@@ -1,7 +1,20 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import ClinicianHeader from "@/components/ClinicianHeader";
+import ClinicalShell from "@/components/clinical/ClinicalShell";
+import Icon from "@/components/ui/Icon";
+import {
+  Badge,
+  Button,
+  ButtonLink,
+  Card,
+  CardHeader,
+  EmptyState,
+  ErrorBanner,
+  LoadingState,
+  PageHeader,
+  cx,
+} from "@/components/ui";
 
 type Event = {
   id: string;
@@ -55,7 +68,7 @@ function humanizeLabel(raw: string): string {
   return raw
     .replace(/^q_/, "")
     .replace(/_/g, " ")
-    .replace(/\b\w/g, l => l.toUpperCase());
+    .replace(/\b\w/g, (l) => l.toUpperCase());
 }
 
 function formatValue(val: any, labelKey?: string): string {
@@ -64,7 +77,10 @@ function formatValue(val: any, labelKey?: string): string {
   let parsed = val;
   if (typeof val === "string") {
     const trimmed = val.trim();
-    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    if (
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    ) {
       try {
         parsed = JSON.parse(trimmed);
       } catch {
@@ -73,16 +89,14 @@ function formatValue(val: any, labelKey?: string): string {
     }
   }
 
-  // Duration object: {"value": "4", "unit": "days"}
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.value && parsed.unit) {
     return `${parsed.value} ${parsed.unit}`;
   }
 
-  // Array of values: ["diabetes", "hypertension"]
   if (Array.isArray(parsed)) {
     if (parsed.length === 0) return "None reported";
     return parsed
-      .map(item => {
+      .map((item) => {
         const str = String(item).toLowerCase();
         if (str === "diabetes") return "Diabetes Mellitus";
         if (str === "hypertension") return "Hypertension (High BP)";
@@ -127,12 +141,20 @@ function formatDate(iso: string | null): string {
   try {
     const d = new Date(iso);
     return d.toLocaleDateString("en-US", {
-      year: "numeric", month: "long", day: "numeric",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
     });
   } catch {
     return iso;
   }
 }
+
+const SOURCE_TAGS: Record<string, { label: string; tone: "accent" | "purple" | "warning" }> = {
+  intake: { label: "Patient intake", tone: "accent" },
+  document: { label: "Clinical document", tone: "purple" },
+  voice: { label: "Voice transcript", tone: "warning" },
+};
 
 export default function TimelinePage({ params }: { params: { patientId: string } }) {
   const patientId = params.patientId;
@@ -212,7 +234,9 @@ export default function TimelinePage({ params }: { params: { patientId: string }
       const r = await fetch("/api/v1/timeline/build/" + patientId, { method: "POST" });
       if (!r.ok) throw new Error(await r.text());
       const data = await r.json();
-      setSuccessMsg(`Timeline report successfully synchronized (${data.count} clinical records mapped).`);
+      setSuccessMsg(
+        `Timeline synchronized (${data.count} clinical records mapped).`
+      );
       await loadAll();
     } catch (e: any) {
       setErr(e?.message ?? String(e));
@@ -227,7 +251,7 @@ export default function TimelinePage({ params }: { params: { patientId: string }
   }, [patientId]);
 
   const filtered = useMemo(() => {
-    return events.filter(e => {
+    return events.filter((e) => {
       if (sourceFilter[e.source] === false) return false;
       return true;
     });
@@ -257,377 +281,360 @@ export default function TimelinePage({ params }: { params: { patientId: string }
   }, [filtered]);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20">
-      <ClinicianHeader
-        patientId={patientId}
-        activeTab="timeline"
-      />
-      <main className="max-w-4xl mx-auto p-8 print:p-0 print:max-w-none text-slate-900 dark:text-slate-100 font-sans">
-        {/* REPORT HEADER */}
-      <header className="border-b border-slate-200 dark:border-slate-800 pb-6">
-        <div className="flex items-start justify-between gap-4 flex-wrap">
-          <div>
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[11px] font-semibold tracking-wide uppercase mb-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-              Longitudinal Clinical Report
+    <ClinicalShell active="patients">
+      <ClinicianHeader patientId={patientId} activeTab="timeline" />
+
+      <main className="mx-auto max-w-[1400px] space-y-6 px-4 py-6 sm:px-6 lg:px-8 print:max-w-none print:p-0">
+        <PageHeader
+          title="Clinical Timeline"
+          description="Longitudinal encounter records ordered by date, with provenance and clinician-approved summary."
+          actions={
+            <div className="flex items-center gap-2 print:hidden">
+              <Button icon="printer" onClick={() => window.print()}>
+                Print report
+              </Button>
+              <Button
+                variant="primary"
+                icon="refresh"
+                loading={rebuilding}
+                disabled={rebuilding}
+                onClick={rebuild}
+              >
+                {rebuilding ? "Syncing..." : "Rebuild timeline"}
+              </Button>
             </div>
-            <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-              Patient Encounter Timeline Report
-            </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-1">
-              Patient ID: {patientId}
-            </p>
-          </div>
+          }
+        />
 
-          <div className="flex items-center gap-2 print:hidden">
-            <button
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-            >
-              <svg className="w-3.5 h-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <polyline points="6 9 6 2 18 2 18 9" />
-                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-                <rect x="6" y="14" width="12" height="8" />
-              </svg>
-              Print Report
-            </button>
-            <button
-              onClick={rebuild}
-              disabled={rebuilding}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 disabled:opacity-50 transition-colors shadow-sm"
-            >
-              {rebuilding ? (
-                <>
-                  <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin" />
-                  Syncing...
-                </>
-              ) : (
-                <>
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-                  </svg>
-                  Rebuild Timeline
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* Report Metadata Pills */}
-        <div className="mt-4 flex flex-wrap gap-2 text-xs">
-          <div className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-300">
-            <span className="font-semibold">{events.length}</span> Total Documented Records
-          </div>
-          <div className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 text-slate-700 dark:text-slate-300">
-            <span className="font-semibold">{grouped.length}</span> Encounter Dates Mapped
-          </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs print:hidden">
+          <Badge>
+            <span className="num font-semibold text-ink">{events.length}</span> documented records
+          </Badge>
+          <Badge>
+            <span className="num font-semibold text-ink">{grouped.length}</span> encounter dates
+          </Badge>
           {approvedSummary && (
-            <div className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5 font-medium">
-              <svg className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-              Clinician Verified & Approved Summary (v{approvedSummary.version})
-            </div>
+            <Badge tone="success">
+              <Icon name="check" className="w-3 h-3" />
+              Clinician approved summary · v{approvedSummary.version}
+            </Badge>
           )}
         </div>
-      </header>
 
-      {successMsg && (
-        <div className="mt-4 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
-          <span>{successMsg}</span>
-          <button onClick={() => setSuccessMsg(null)} className="text-emerald-700 text-sm font-bold">&times;</button>
-        </div>
-      )}
+        {successMsg && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-success-border bg-success-soft px-4 py-3 text-xs font-medium text-success">
+            <span className="flex items-center gap-2">
+              <Icon name="check-circle" className="w-4 h-4 shrink-0" />
+              {successMsg}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSuccessMsg(null)}
+              className="rounded p-0.5 hover:bg-success/10"
+              aria-label="Dismiss"
+            >
+              <Icon name="x" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
-      {err && (
-        <div className="mt-4 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-800 dark:text-red-300">
-          {err}
-        </div>
-      )}
+        {err && <ErrorBanner message={err} onRetry={loadAll} />}
 
-      {/* ---------- SECTION 1: CLINICIAN-APPROVED SUMMARY (EXECUTIVE REPORT) ---------- */}
-      <section className="mt-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
-        <div className="p-5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between gap-4 flex-wrap">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-sm">
-              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wide">
-                  Executive Clinical Summary
-                </h2>
-                {approvedSummary ? (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                    APPROVED
-                  </span>
-                ) : (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                    PENDING APPROVAL
-                  </span>
-                )}
+        {/* Clinician-approved summary */}
+        <Card className="overflow-hidden">
+          <CardHeader
+            icon="check-circle"
+            title="Executive clinical summary"
+            description={
+              approvedSummary
+                ? `Approved by ${approvedSummary.actor || "clinician"} · ${new Date(
+                    approvedSummary.created_at
+                  ).toLocaleDateString()}`
+                : "Only clinician-approved summaries appear in the official timeline report."
+            }
+            action={
+              approvedSummary ? (
+                <Badge tone="success">Approved · v{approvedSummary.version}</Badge>
+              ) : (
+                <Badge tone="warning">Pending approval</Badge>
+              )
+            }
+          />
+
+          {summaryLoading ? (
+            <LoadingState label="Loading approved summary..." />
+          ) : approvedSummary ? (
+            <div className="space-y-4 p-5">
+              <div className="whitespace-pre-line rounded-lg border border-line bg-surface-muted/40 p-4 text-[13px] leading-6 text-ink">
+                {approvedSummary.narrative}
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {approvedSummary
-                  ? `Formally approved by ${approvedSummary.actor || "clinician"} • Verified on ${new Date(approvedSummary.created_at).toLocaleDateString()}`
-                  : "Clinical safety protocol: only clinician-approved summaries appear in this official report."}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {approvedSummary.notes ? (
+                  <p className="text-[11px] text-ink-subtle">
+                    Metadata: {approvedSummary.notes}
+                  </p>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2 print:hidden">
+                  <ButtonLink
+                    href={"/api/v1/summary/" + patientId + "/pdf"}
+                    target="_blank"
+                    rel="noreferrer"
+                    size="sm"
+                    variant="secondary"
+                    icon="download"
+                  >
+                    Download PDF
+                  </ButtonLink>
+                  <ButtonLink
+                    href={"/clinician/" + patientId + "/summary"}
+                    size="sm"
+                    variant="primary"
+                  >
+                    Open summary
+                  </ButtonLink>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="p-5">
+              <EmptyState
+                icon="lock"
+                title="No clinician-approved summary on record"
+                description="Per patient-safety protocol, unreviewed AI drafts are not rendered in the official timeline report until a clinician approves them."
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2 print:hidden">
+                    <ButtonLink href="/clinician/ai-review" size="sm" variant="primary">
+                      Open AI review queue
+                    </ButtonLink>
+                    <ButtonLink
+                      href={"/clinician/" + patientId + "/summary"}
+                      size="sm"
+                      variant="secondary"
+                    >
+                      Review summary drafts
+                    </ButtonLink>
+                  </div>
+                }
+              />
+            </div>
+          )}
+        </Card>
+
+        {/* Chronological records */}
+        <div className="space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-base font-semibold tracking-tight text-ink">
+                Chronological encounter records
+              </h2>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                Structured findings, symptoms and documented medications ordered by date.
               </p>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2 print:hidden">
+              <span className="text-[11px] font-medium text-ink-muted">Sources</span>
+              {(["document", "intake", "voice"] as const).map((src) => (
+                <label
+                  key={src}
+                  className={cx(
+                    "inline-flex cursor-pointer select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors",
+                    sourceFilter[src]
+                      ? "border-accent-border bg-accent-soft text-accent"
+                      : "border-line bg-surface text-ink-muted hover:bg-surface-muted"
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    checked={sourceFilter[src]}
+                    onChange={(e) =>
+                      setSourceFilter((prev) => ({ ...prev, [src]: e.target.checked }))
+                    }
+                    className="sr-only"
+                  />
+                  {SOURCE_TAGS[src].label}
+                  <span className="num text-[10px] opacity-70">
+                    {sourceCounts[src] ?? 0}
+                  </span>
+                </label>
+              ))}
+            </div>
           </div>
 
-          {approvedSummary && (
-            <div className="flex items-center gap-2 print:hidden">
-              <a
-                href={"/api/v1/summary/" + patientId + "/pdf"}
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 font-medium"
-              >
-                Download PDF
-              </a>
-              <Link
-                href={"/clinician/" + patientId + "/summary"}
-                className="text-xs px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 transition-colors inline-flex items-center gap-1.5 font-medium"
-              >
-                Edit in Summary View
-              </Link>
+          {loading && (
+            <Card>
+              <LoadingState label="Loading chronological encounter records..." />
+            </Card>
+          )}
+
+          {!loading && filtered.length === 0 && (
+            <EmptyState
+              className="bg-surface"
+              icon="activity"
+              title="No clinical encounter events"
+              description="No events match the current source filters, or the timeline has not been built yet."
+              action={
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon="refresh"
+                  loading={rebuilding}
+                  onClick={rebuild}
+                >
+                  Rebuild timeline
+                </Button>
+              }
+            />
+          )}
+
+          {!loading && grouped.length > 0 && (
+            <div className="space-y-5">
+              {grouped.map(([date, dateEvents]) => {
+                const intakeAnswers = dateEvents.filter((e) => e.kind === "intake_answer");
+                const medications = dateEvents.filter((e) => e.kind === "medication");
+                const otherRecords = dateEvents.filter(
+                  (e) => e.kind !== "intake_answer" && e.kind !== "medication"
+                );
+
+                return (
+                  <article key={date} className="card overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface-muted/50 px-5 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-ink-muted">
+                          <Icon name="calendar" className="w-4 h-4" />
+                        </span>
+                        <div>
+                          <h3 className="text-sm font-semibold text-ink">
+                            {date === "undated"
+                              ? "Undated encounter records"
+                              : formatDate(date)}
+                          </h3>
+                          <p className="text-[11px] text-ink-subtle">
+                            {dateEvents.length} documented finding
+                            {dateEvents.length === 1 ? "" : "s"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(["intake", "document", "voice"] as const)
+                          .filter((s) => dateEvents.some((e) => e.source === s))
+                          .map((s) => (
+                            <Badge key={s} tone={SOURCE_TAGS[s].tone}>
+                              {SOURCE_TAGS[s].label}
+                            </Badge>
+                          ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-5 p-5">
+                      {intakeAnswers.length > 0 && (
+                        <section>
+                          <h4 className="mb-2.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+                            <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                            Patient-reported history & symptoms
+                          </h4>
+                          <div className="grid gap-2.5 sm:grid-cols-2">
+                            {intakeAnswers.map((e) => (
+                              <div
+                                key={e.id}
+                                className="rounded-lg border border-line bg-surface-muted/30 px-3.5 py-3"
+                              >
+                                <div className="text-[11px] font-medium text-ink-muted">
+                                  {humanizeLabel(e.label)}
+                                </div>
+                                <div className="mt-1 text-[13px] font-medium leading-snug text-ink">
+                                  {formatValue(e.value, e.label)}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+
+                      {medications.length > 0 && (
+                        <section>
+                          <h4 className="mb-2.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+                            <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                            Documented medications
+                          </h4>
+                          <div className="grid gap-2.5 sm:grid-cols-2">
+                            {medications.map((e) => (
+                              <div
+                                key={e.id}
+                                className="rounded-lg border border-success-border/70 bg-success-soft/40 px-3.5 py-3"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[13px] font-semibold text-ink">
+                                    {e.label}
+                                  </span>
+                                  <Badge mono tone="success">
+                                    {e.value || "Prescribed"}
+                                  </Badge>
+                                </div>
+                                {e.source_excerpt && (
+                                  <p className="mt-1.5 text-[11px] italic leading-5 text-ink-muted">
+                                    &ldquo;{e.source_excerpt}&rdquo;
+                                  </p>
+                                )}
+                                {e.normalized?.drug_class && (
+                                  <p className="mt-1 text-[11px] font-medium text-success">
+                                    {e.normalized.drug_class}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+
+                      {otherRecords.length > 0 && (
+                        <section>
+                          <h4 className="mb-2.5 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#5B3EA8]" />
+                            Clinical observations & records
+                          </h4>
+                          <div className="grid gap-2.5 sm:grid-cols-2">
+                            {otherRecords.map((e) => (
+                              <div
+                                key={e.id}
+                                className="rounded-lg border border-line bg-surface-muted/30 px-3.5 py-3"
+                              >
+                                <div className="text-[11px] font-medium text-ink-muted">
+                                  {humanizeLabel(e.label)}
+                                </div>
+                                <div className="mt-1 text-[13px] font-medium leading-snug text-ink">
+                                  {formatValue(e.value, e.label)}
+                                </div>
+                                {e.needs_review && (
+                                  <div className="mt-1.5">
+                                    <Badge tone="warning">Needs review</Badge>
+                                  </div>
+                                )}
+                                {e.source_excerpt && (
+                                  <p className="mt-1.5 text-[11px] italic leading-5 text-ink-muted">
+                                    Source: &ldquo;{e.source_excerpt}&rdquo;
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </div>
 
-        {summaryLoading ? (
-          <div className="p-8 text-center text-xs text-slate-400">
-            Loading executive clinical summary...
-          </div>
-        ) : approvedSummary ? (
-          <div className="p-6">
-            <div className="bg-slate-50/50 dark:bg-slate-950/40 rounded-xl p-5 border border-slate-100 dark:border-slate-800/80 font-sans text-xs text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line space-y-4">
-              {approvedSummary.narrative}
-            </div>
-            {approvedSummary.notes && (
-              <div className="mt-3 text-[11px] text-slate-400 dark:text-slate-500 flex items-center gap-1.5 italic">
-                <span>Model attribution & metadata:</span>
-                <span>{approvedSummary.notes}</span>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="p-8 text-center bg-slate-50/40 dark:bg-slate-950/20">
-            <div className="w-10 h-10 rounded-full bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center mb-2">
-              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="10" />
-                <line x1="12" y1="8" x2="12" y2="12" />
-                <line x1="12" y1="16" x2="12.01" y2="16" />
-              </svg>
-            </div>
-            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-              No clinician-approved summary on record.
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
-              Per strict patient safety protocol, unreviewed AI drafts are never rendered directly in the official timeline report until approved.
-            </p>
-            <div className="mt-4 flex items-center justify-center gap-2 print:hidden">
-              <Link
-                href="/clinician/ai-review"
-                className="text-xs px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-medium transition-colors"
-              >
-                Open AI Review Queue
-              </Link>
-              <Link
-                href={"/clinician/" + patientId + "/summary"}
-                className="text-xs px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 transition-colors"
-              >
-                Review Summary Drafts
-              </Link>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* ---------- SECTION 2: LONGITUDINAL ENCOUNTER REPORT (CHRONOLOGICAL) ---------- */}
-      <section className="mt-10">
-        <div className="flex items-center justify-between gap-4 mb-4 flex-wrap">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-              Chronological Encounter Records
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Structured clinical findings, symptoms, and documented medications ordered by date
-            </p>
-          </div>
-
-          {/* Source filters - hidden on print */}
-          <div className="flex items-center gap-3 print:hidden">
-            <span className="text-xs text-slate-400 font-medium">Filter sources:</span>
-            {(["document", "intake", "voice"] as const).map(src => (
-              <label key={src} className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={sourceFilter[src]}
-                  onChange={e => setSourceFilter(prev => ({ ...prev, [src]: e.target.checked }))}
-                  className="rounded text-blue-600"
-                />
-                <span className="uppercase font-mono text-[10px] font-semibold">{src}</span>
-                <span className="text-slate-400 font-mono text-[10px]">({sourceCounts[src] ?? 0})</span>
-              </label>
-            ))}
-          </div>
-        </div>
-
-        {loading && (
-          <div className="p-12 text-center text-slate-500 text-xs">
-            Loading chronological encounter records...
-          </div>
-        )}
-
-        {!loading && filtered.length === 0 && (
-          <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center text-slate-500 text-xs">
-            No clinical encounter events found matching current filters.
-          </div>
-        )}
-
-        {/* Encounter timeline list */}
-        <div className="space-y-8 mt-6">
-          {grouped.map(([date, dateEvents], idx) => {
-            // Group events inside this encounter into structured clinical categories
-            const intakeAnswers = dateEvents.filter(e => e.kind === "intake_answer");
-            const medications = dateEvents.filter(e => e.kind === "medication");
-            const otherRecords = dateEvents.filter(e => e.kind !== "intake_answer" && e.kind !== "medication");
-
-            return (
-              <article key={date} className="relative rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
-                {/* Encounter Date Header */}
-                <div className="px-6 py-4 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4 flex-wrap">
-                  <div className="flex items-center gap-3">
-                    <span className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-xs shrink-0">
-                      {idx + 1}
-                    </span>
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                        {date === "undated" ? "Undated Encounter / Diagnostic Records" : formatDate(date)}
-                      </h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {dateEvents.length} documented clinical finding{dateEvents.length > 1 ? "s" : ""}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 text-[10px] font-mono">
-                    {dateEvents.some(e => e.source === "intake") && (
-                      <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold border border-blue-200 dark:border-blue-900">
-                        PATIENT INTAKE
-                      </span>
-                    )}
-                    {dateEvents.some(e => e.source === "document") && (
-                      <span className="px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 font-semibold border border-purple-200 dark:border-purple-900">
-                        CLINICAL DOCUMENT
-                      </span>
-                    )}
-                    {dateEvents.some(e => e.source === "voice") && (
-                      <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-semibold border border-amber-200 dark:border-amber-900">
-                        VOICE TRANSCRIPT
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="p-6 space-y-6">
-                  {/* Category A: Patient Intake & Presenting History */}
-                  {intakeAnswers.length > 0 && (
-                    <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-blue-500" />
-                        Patient-Reported History & Symptoms
-                      </h4>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {intakeAnswers.map(e => (
-                          <div key={e.id} className="p-3.5 rounded-xl border border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/30">
-                            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                              {humanizeLabel(e.label)}
-                            </div>
-                            <div className="mt-1 text-xs font-medium text-slate-900 dark:text-slate-100 leading-snug">
-                              {formatValue(e.value, e.label)}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Category B: Medications & Prescriptions */}
-                  {medications.length > 0 && (
-                    <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                        Documented Pharmacotherapy & Medications
-                      </h4>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {medications.map(e => (
-                          <div key={e.id} className="p-3.5 rounded-xl border border-emerald-100 dark:border-emerald-950/60 bg-emerald-50/30 dark:bg-emerald-950/20">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-bold text-slate-900 dark:text-white">
-                                {e.label}
-                              </span>
-                              <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-mono text-[10px] font-semibold">
-                                {e.value || "Prescribed"}
-                              </span>
-                            </div>
-                            {e.source_excerpt && (
-                              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 italic">
-                                Document excerpt: "{e.source_excerpt}"
-                              </p>
-                            )}
-                            {e.normalized?.drug_class && (
-                              <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
-                                Drug Class: {e.normalized.drug_class}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Category C: Other Document Records & Observations */}
-                  {otherRecords.length > 0 && (
-                    <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-purple-500" />
-                        Clinical Observations & Records
-                      </h4>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {otherRecords.map(e => (
-                          <div key={e.id} className="p-3.5 rounded-xl border border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/30">
-                            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                              {humanizeLabel(e.label)}
-                            </div>
-                            <div className="mt-1 text-xs font-medium text-slate-900 dark:text-slate-100">
-                              {formatValue(e.value, e.label)}
-                            </div>
-                            {e.source_excerpt && (
-                              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 italic">
-                                Source: "{e.source_excerpt}"
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Report Footer */}
-      <footer className="mt-12 pt-6 border-t border-slate-200 dark:border-slate-800 text-center text-[11px] text-slate-400 dark:text-slate-500">
-        MediGraph Longitudinal Clinical Record System • Local Verification Architecture • All records encrypted and localized
-      </footer>
-    </main>
-    </div>
+        <footer className="border-t border-line pt-4 text-center text-[11px] text-ink-subtle">
+          MediGraph longitudinal clinical record · Local verification architecture
+        </footer>
+      </main>
+    </ClinicalShell>
   );
 }

@@ -1,6 +1,17 @@
 "use client";
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import ClinicalShell from "@/components/clinical/ClinicalShell";
+import Icon from "@/components/ui/Icon";
+import {
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  EmptyState,
+  ErrorBanner,
+  LoadingState,
+  PageHeader,
+} from "@/components/ui";
 
 type User = {
   id: string;
@@ -10,18 +21,27 @@ type User = {
   is_active: boolean;
 };
 
+function roleTone(role: User["role"]): "accent" | "purple" | "neutral" {
+  if (role === "admin") return "purple";
+  if (role === "clinician") return "accent";
+  return "neutral";
+}
+
 export default function AdminUsersPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const [showCreate, setShowCreate] = useState(false);
   const [newEmail, setNewEmail] = useState("");
   const [newPass, setNewPass] = useState("");
   const [newName, setNewName] = useState("");
   const [newRole, setNewRole] = useState<"clinician" | "patient" | "admin">("clinician");
   const [creating, setCreating] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
 
   async function load() {
     setErr(null);
@@ -52,7 +72,7 @@ export default function AdminUsersPage() {
       });
       if (!r.ok) throw new Error(await r.text());
       const updated = await r.json();
-      setUsers(prev => prev.map(x => x.id === u.id ? updated : x));
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? updated : x)));
     } catch (e: any) {
       setErr(e?.message ?? String(e));
     } finally {
@@ -60,19 +80,16 @@ export default function AdminUsersPage() {
     }
   }
 
-  async function remove(u: User) {
-    const ok = window.confirm(
-      "Permanently delete this user?\n\n" +
-      u.email + " (" + u.role + ")\n\n" +
-      "This cannot be undone."
-    );
-    if (!ok) return;
+  async function confirmRemove() {
+    if (!deleteTarget) return;
+    const u = deleteTarget;
+    setDeleteTarget(null);
     setErr(null);
     setBusyId(u.id);
     try {
       const r = await fetch("/api/v1/auth/users/" + u.id, { method: "DELETE" });
       if (!r.ok) throw new Error(await r.text());
-      setUsers(prev => prev.filter(x => x.id !== u.id));
+      setUsers((prev) => prev.filter((x) => x.id !== u.id));
       setMsg("Deleted user: " + u.email);
     } catch (e: any) {
       setErr(e?.message ?? String(e));
@@ -99,7 +116,11 @@ export default function AdminUsersPage() {
       });
       if (!r.ok) throw new Error(await r.text());
       setMsg("User created: " + newEmail);
-      setNewEmail(""); setNewPass(""); setNewName("");
+      setNewEmail("");
+      setNewPass("");
+      setNewName("");
+      setNewRole("clinician");
+      setShowCreate(false);
       await load();
     } catch (e: any) {
       setErr("Create failed: " + (e?.message ?? String(e)));
@@ -108,96 +129,262 @@ export default function AdminUsersPage() {
     }
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+  }, []);
 
   return (
-    <main className="max-w-4xl mx-auto p-8">
-      <Link href="/clinician" className="text-sm text-blue-600 hover:underline">
-        Clinician dashboard
-      </Link>
-      <h1 className="mt-2 text-2xl font-semibold">User management</h1>
-      <p className="mt-1 text-sm text-slate-600">
-        Admin-only. Create, activate, deactivate, or delete staff accounts.
-      </p>
+    <ClinicalShell active="admin-users">
+      <main className="mx-auto max-w-[1400px] space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        <PageHeader
+          title="User management"
+          description="Admin-only. Create, activate, deactivate, or delete staff and patient accounts."
+          actions={
+            <Button variant="primary" icon="plus" onClick={() => setShowCreate(true)}>
+              New user
+            </Button>
+          }
+        />
 
-      {err && <p className="mt-4 text-sm text-red-600">{err}</p>}
-      {msg && <p className="mt-4 text-sm text-emerald-700">{msg}</p>}
+        {msg && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-success-border bg-success-soft px-4 py-3 text-xs font-medium text-success">
+            <span className="flex items-center gap-2">
+              <Icon name="check-circle" className="w-4 h-4" />
+              {msg}
+            </span>
+            <button
+              type="button"
+              onClick={() => setMsg(null)}
+              className="rounded p-0.5 hover:bg-success/10"
+              aria-label="Dismiss"
+            >
+              <Icon name="x" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
-      <section className="mt-6 rounded border border-slate-200 bg-white p-4">
-        <h2 className="font-medium">Create user</h2>
-        <form onSubmit={create} className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <input required type="email" placeholder="email"
-                 value={newEmail} onChange={e => setNewEmail(e.target.value)}
-                 className="border border-slate-300 rounded px-3 py-2 text-sm" />
-          <input required type="password" placeholder="password (min 6 chars)"
-                 minLength={6}
-                 value={newPass} onChange={e => setNewPass(e.target.value)}
-                 className="border border-slate-300 rounded px-3 py-2 text-sm" />
-          <input placeholder="full name"
-                 value={newName} onChange={e => setNewName(e.target.value)}
-                 className="border border-slate-300 rounded px-3 py-2 text-sm" />
-          <select value={newRole} onChange={e => setNewRole(e.target.value as any)}
-                  className="border border-slate-300 rounded px-3 py-2 text-sm">
-            <option value="clinician">clinician</option>
-            <option value="patient">patient</option>
-            <option value="admin">admin</option>
-          </select>
-          <button type="submit" disabled={creating}
-                  className="sm:col-span-2 justify-self-start px-4 py-2 rounded bg-blue-600 text-white text-sm disabled:opacity-50">
-            {creating ? "Creating..." : "Create user"}
-          </button>
-        </form>
-      </section>
+        {err && <ErrorBanner message={err} onRetry={load} />}
 
-      <section className="mt-6">
-        <h2 className="font-medium">Users ({users.length})</h2>
-        {loading && <p className="mt-2 text-sm text-slate-500">Loading...</p>}
-        {!loading && users.length === 0 && <p className="mt-2 text-sm text-slate-500">None.</p>}
-        <table className="mt-3 w-full text-sm">
-          <thead>
-            <tr className="text-left text-xs text-slate-500 border-b border-slate-200">
-              <th className="py-2">Email</th>
-              <th>Name</th>
-              <th>Role</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {users.map(u => (
-              <tr key={u.id} className="border-b border-slate-100">
-                <td className="py-2">{u.email}</td>
-                <td>{u.full_name || "-"}</td>
-                <td>
-                  <span className="px-2 py-0.5 rounded bg-slate-100 text-xs font-mono">
-                    {u.role}
-                  </span>
-                </td>
-                <td>
-                  <span className={u.is_active ? "text-emerald-700" : "text-slate-400"}>
-                    {u.is_active ? "active" : "inactive"}
-                  </span>
-                </td>
-                <td>
-                  <div className="flex gap-2">
-                    <button onClick={() => toggle(u)} disabled={busyId === u.id}
-                            className="text-xs px-2 py-1 rounded border border-slate-300 hover:bg-slate-50 disabled:opacity-50">
-                      {u.is_active ? "Deactivate" : "Activate"}
-                    </button>
-                    <button onClick={() => remove(u)} disabled={busyId === u.id}
-                            className="text-xs px-2 py-1 rounded border border-red-300 text-red-700 hover:bg-red-50 disabled:opacity-50">
-                      Delete
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className="mt-3 text-xs text-slate-500">
+        <Card className="overflow-hidden">
+          <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">Accounts</h2>
+              <p className="mt-0.5 text-xs text-ink-muted">
+                {users.length} user{users.length === 1 ? "" : "s"} registered
+              </p>
+            </div>
+            <Badge mono>{users.length}</Badge>
+          </div>
+
+          {loading ? (
+            <LoadingState label="Loading users..." />
+          ) : users.length === 0 ? (
+            <div className="p-5">
+              <EmptyState
+                icon="users"
+                title="No users yet"
+                description="Create the first account to get started."
+                action={
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon="plus"
+                    onClick={() => setShowCreate(true)}
+                  >
+                    New user
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="table-base min-w-[760px]">
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th className="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td>
+                        <div className="flex items-center gap-3">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-muted text-xs font-semibold text-ink-muted">
+                            {(u.full_name || u.email).slice(0, 1).toUpperCase()}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-[13px] font-semibold text-ink">
+                              {u.full_name || "—"}
+                            </div>
+                            <div className="truncate text-[11px] text-ink-subtle">
+                              {u.email}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <Badge tone={roleTone(u.role)} mono>
+                          {u.role}
+                        </Badge>
+                      </td>
+                      <td>
+                        {u.is_active ? (
+                          <Badge tone="success">Active</Badge>
+                        ) : (
+                          <Badge>Inactive</Badge>
+                        )}
+                      </td>
+                      <td>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={busyId === u.id}
+                            loading={busyId === u.id}
+                            onClick={() => toggle(u)}
+                          >
+                            {u.is_active ? "Deactivate" : "Activate"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            icon="trash"
+                            disabled={busyId === u.id}
+                            onClick={() => setDeleteTarget(u)}
+                            className="text-danger hover:bg-danger-soft hover:text-danger"
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        <p className="text-xs text-ink-subtle">
           You cannot delete your own account or the last remaining admin.
         </p>
-      </section>
-    </main>
+      </main>
+
+      {/* Create user dialog */}
+      <Dialog
+        open={showCreate}
+        onClose={() => setShowCreate(false)}
+        title="Create user"
+        description="Add a new clinician, patient, or admin account."
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setShowCreate(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              type="submit"
+              form="create-user-form"
+              loading={creating}
+              disabled={creating}
+            >
+              {creating ? "Creating..." : "Create user"}
+            </Button>
+          </>
+        }
+      >
+        <form id="create-user-form" onSubmit={create} className="space-y-4">
+          <div>
+            <label className="label" htmlFor="new-email">
+              Email
+            </label>
+            <input
+              id="new-email"
+              required
+              type="email"
+              placeholder="name@clinic.org"
+              value={newEmail}
+              onChange={(e) => setNewEmail(e.target.value)}
+              className="input"
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="new-name">
+              Full name
+            </label>
+            <input
+              id="new-name"
+              placeholder="Dr. Full Name"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              className="input"
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="new-pass">
+                Password
+              </label>
+              <input
+                id="new-pass"
+                required
+                type="password"
+                placeholder="Minimum 6 characters"
+                minLength={6}
+                value={newPass}
+                onChange={(e) => setNewPass(e.target.value)}
+                className="input"
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="new-role">
+                Role
+              </label>
+              <select
+                id="new-role"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as any)}
+                className="select"
+              >
+                <option value="clinician">Clinician</option>
+                <option value="patient">Patient</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Delete confirmation */}
+      <Dialog
+        open={deleteTarget !== null}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete user"
+        description="This action cannot be undone."
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button variant="danger" icon="trash" onClick={confirmRemove}>
+              Delete user
+            </Button>
+          </>
+        }
+      >
+        {deleteTarget && (
+          <p className="text-sm text-ink-muted">
+            Permanently delete{" "}
+            <span className="font-semibold text-ink">{deleteTarget.email}</span> (
+            {deleteTarget.role})? This cannot be undone.
+          </p>
+        )}
+      </Dialog>
+    </ClinicalShell>
   );
 }

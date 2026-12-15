@@ -1,8 +1,23 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import FhirPanel from "@/components/FhirPanel";
 import ClinicianHeader from "@/components/ClinicianHeader";
+import ClinicalShell from "@/components/clinical/ClinicalShell";
+import Icon from "@/components/ui/Icon";
+import {
+  Badge,
+  Button,
+  ButtonLink,
+  Card,
+  CardHeader,
+  DataRow,
+  Dialog,
+  EmptyState,
+  ErrorBanner,
+  LoadingState,
+  PageHeader,
+  cx,
+} from "@/components/ui";
 
 type Item = {
   event_id: string;
@@ -75,12 +90,6 @@ type AiSummary = {
   created_at: string;
 };
 
-const SEVERITY_STYLE: Record<string, string> = {
-  urgent:  "bg-red-50 dark:bg-red-950/40 border-red-400 dark:border-red-800 text-red-900 dark:text-red-200",
-  caution: "bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-800 text-amber-900 dark:text-amber-200",
-  info:    "bg-blue-50 dark:bg-blue-950/40 border-blue-400 dark:border-blue-800 text-blue-900 dark:text-blue-200",
-};
-
 const QUESTION_LABELS: Record<string, string> = {
   q_cc_main: "Chief Complaint",
   q_cc_duration: "Duration of Symptoms",
@@ -97,21 +106,16 @@ const QUESTION_LABELS: Record<string, string> = {
   date_of_birth: "Date of Birth",
 };
 
-function humanizeLabel(raw: string): string {
-  if (QUESTION_LABELS[raw]) return QUESTION_LABELS[raw];
-  return raw
-    .replace(/^q_/, "")
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, l => l.toUpperCase());
-}
-
 function formatValue(val: any): string {
   if (!val) return "None reported";
 
   let parsed = val;
   if (typeof val === "string") {
     const trimmed = val.trim();
-    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    if (
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    ) {
       try {
         parsed = JSON.parse(trimmed);
       } catch {
@@ -127,7 +131,7 @@ function formatValue(val: any): string {
   if (Array.isArray(parsed)) {
     if (parsed.length === 0) return "None reported";
     return parsed
-      .map(item => {
+      .map((item) => {
         const str = String(item).toLowerCase();
         if (str === "diabetes") return "Diabetes Mellitus";
         if (str === "hypertension") return "Hypertension";
@@ -164,6 +168,12 @@ function formatValue(val: any): string {
   return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
+function alertTone(severity: string): "danger" | "warning" | "accent" {
+  if (severity === "urgent") return "danger";
+  if (severity === "caution") return "warning";
+  return "accent";
+}
+
 export default function SummaryDashboard({ params }: { params: { patientId: string } }) {
   const patientId = params.patientId;
   const [data, setData] = useState<SummaryResponse | null>(null);
@@ -171,7 +181,7 @@ export default function SummaryDashboard({ params }: { params: { patientId: stri
   const [err, setErr] = useState<string | null>(null);
 
   // Active view: "note" for Clinical Note narrative, "findings" for structured categories
-  const [activeTab, setActiveTab] = useState<"note" | "findings">("note");
+  const [view, setView] = useState<"note" | "findings">("note");
 
   // Narrative clinical note state
   const [aiSummary, setAiSummary] = useState<AiSummary | null>(null);
@@ -240,7 +250,10 @@ export default function SummaryDashboard({ params }: { params: { patientId: stri
         model_note: result.model ? `via ${result.model}` : "",
         created_at: result.generated_at,
       });
-      setStatusMsg({ text: `AI clinical note generated (v${result.version}). Ready for review.`, type: "ok" });
+      setStatusMsg({
+        text: `AI clinical note generated (v${result.version}). Ready for review.`,
+        type: "ok",
+      });
       setIsEditingNote(true);
     } catch (e: any) {
       setStatusMsg({ text: "Generation failed: " + (e?.message ?? String(e)), type: "err" });
@@ -272,11 +285,20 @@ export default function SummaryDashboard({ params }: { params: { patientId: stri
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            sections: [{
-              key: "narrative",
-              title: "Clinical Note",
-              items: [{ event_id: "narrative", text: narrativeText, confidence: 1.0, source: "clinician" }],
-            }],
+            sections: [
+              {
+                key: "narrative",
+                title: "Clinical Note",
+                items: [
+                  {
+                    event_id: "narrative",
+                    text: narrativeText,
+                    confidence: 1.0,
+                    source: "clinician",
+                  },
+                ],
+              },
+            ],
             notes: action === "approve" ? "Approved by clinician" : "Working draft",
             actor: "clinician",
             status: action === "approve" ? "approved" : "draft",
@@ -286,9 +308,10 @@ export default function SummaryDashboard({ params }: { params: { patientId: stri
       }
 
       setStatusMsg({
-        text: action === "approve"
-          ? "Clinical note verified and approved successfully."
-          : "Working draft saved successfully.",
+        text:
+          action === "approve"
+            ? "Clinical note verified and approved successfully."
+            : "Working draft saved successfully.",
         type: "ok",
       });
       setIsEditingNote(false);
@@ -334,6 +357,7 @@ export default function SummaryDashboard({ params }: { params: { patientId: stri
         created_at: j.created_at,
       });
       setShowDrafts(false);
+      setView("note");
       setStatusMsg({ text: `Loaded draft v${j.version} (${j.status}).`, type: "ok" });
     } catch (e: any) {
       setErr(e?.message ?? String(e));
@@ -365,475 +389,622 @@ export default function SummaryDashboard({ params }: { params: { patientId: stri
   }
 
   const urgentAlerts = useMemo(
-    () => (data?.alerts ?? []).filter(a => a.severity === "urgent"),
+    () => (data?.alerts ?? []).filter((a) => a.severity === "urgent"),
     [data]
   );
   const otherAlerts = useMemo(
-    () => (data?.alerts ?? []).filter(a => a.severity !== "urgent"),
+    () => (data?.alerts ?? []).filter((a) => a.severity !== "urgent"),
     [data]
   );
 
+  const noteStatus = aiSummary?.status === "approved" ? "approved" : aiSummary ? "pending" : "none";
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <ClinicalShell active="patients">
       <ClinicianHeader
         patientId={patientId}
         activeTab="summary"
         onGenerateAi={generateNote}
         generatingAi={generatingAi}
       />
-      <main className="max-w-5xl mx-auto p-8 print:p-0 font-sans text-slate-900 dark:text-slate-100">
-        {/* Main Header */}
-      <header className="border-b border-slate-200 dark:border-slate-800 pb-6 flex items-start justify-between gap-4 flex-wrap">
-        <div>
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 text-[11px] font-semibold tracking-wide uppercase mb-2">
-            <span className="w-1.5 h-1.5 rounded-full bg-purple-500 animate-pulse" />
-            Clinical Summary & Synthesis
-          </div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Comprehensive Clinical Summary
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-1">
-            Patient ID: {patientId}
-          </p>
-        </div>
 
-        {/* Global actions */}
-        <div className="flex items-center gap-2 print:hidden flex-wrap">
-          <a
-            href={"/api/v1/summary/" + patientId + "/pdf"}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-sm"
-          >
-            <svg className="w-3.5 h-3.5 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            Download PDF
-          </a>
-          <button
-            onClick={() => setShowFhir(prev => !prev)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-          >
-            FHIR Panel
-          </button>
-          <button
-            onClick={loadVersions}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-          >
-            Version History
-          </button>
-          <button
-            onClick={loadAudit}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-          >
-            Audit Log
-          </button>
-        </div>
-      </header>
-
-      {/* Feedback Messages */}
-      {statusMsg && (
-        <div className={`mt-4 rounded-xl p-3.5 text-xs flex items-center justify-between border ${
-          statusMsg.type === "ok"
-            ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300"
-            : "bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-800 dark:text-red-300"
-        }`}>
-          <span>{statusMsg.text}</span>
-          <button onClick={() => setStatusMsg(null)} className="text-sm font-bold opacity-60 hover:opacity-100">&times;</button>
-        </div>
-      )}
-
-      {err && (
-        <div className="mt-4 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3.5 text-xs text-red-800 dark:text-red-300">
-          {err}
-        </div>
-      )}
-
-      {/* Safety Alerts Banner (if present) */}
-      {urgentAlerts.length > 0 && (
-        <div className="mt-6 space-y-3">
-          {urgentAlerts.map(a => (
-            <div key={a.rule_id} className={`border-l-4 rounded-xl p-4 shadow-sm ${SEVERITY_STYLE[a.severity]}`}>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold uppercase tracking-wide px-2 py-0.5 rounded bg-red-100 dark:bg-red-900/60 text-red-800 dark:text-red-200">
-                  URGENT CLINICAL ALERT
-                </span>
-                <span className="font-semibold text-sm">{a.name}</span>
-              </div>
-              <p className="text-xs mt-1.5 leading-relaxed">{a.description}</p>
-              {a.evidence && a.evidence.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {a.evidence.map(ev => (
-                    <span key={ev.event_id} className="text-[11px] px-2 py-0.5 rounded bg-white dark:bg-slate-900 border text-slate-700 dark:text-slate-300">
-                      {ev.label}: {String(ev.value)}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {otherAlerts.length > 0 && (
-        <div className="mt-4 space-y-2">
-          {otherAlerts.map(a => (
-            <div key={a.rule_id} className={`border-l-4 rounded-lg p-3 text-xs ${SEVERITY_STYLE[a.severity]}`}>
-              <span className="font-bold uppercase tracking-wide mr-2">{a.severity}:</span>
-              <span className="font-medium">{a.name}</span> — <span>{a.description}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* FHIR Panel Collapsible */}
-      {showFhir && (
-        <div className="mt-6 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-4">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">FHIR Resource Generation</h3>
-            <button onClick={() => setShowFhir(false)} className="text-xs text-slate-400 hover:text-slate-600">Close</button>
-          </div>
-          <FhirPanel patientId={patientId} />
-        </div>
-      )}
-
-      {/* NAVIGATION TABS: Executive Note vs Structured Findings */}
-      <div className="mt-8 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-px flex-wrap gap-4">
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setActiveTab("note")}
-            className={`px-4 py-2.5 text-xs font-semibold rounded-t-lg border-b-2 transition-all flex items-center gap-2 ${
-              activeTab === "note"
-                ? "border-purple-600 text-purple-600 dark:text-purple-400 bg-purple-50/50 dark:bg-purple-950/20"
-                : "border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white"
-            }`}
-          >
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-              <polyline points="14 2 14 8 20 8" />
-              <line x1="16" y1="13" x2="8" y2="13" />
-              <line x1="16" y1="17" x2="8" y2="17" />
-            </svg>
-            Executive Clinical Note
-            {aiSummary?.status === "approved" && (
-              <span className="w-2 h-2 rounded-full bg-emerald-500" title="Approved" />
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab("findings")}
-            className={`px-4 py-2.5 text-xs font-semibold rounded-t-lg border-b-2 transition-all flex items-center gap-2 ${
-              activeTab === "findings"
-                ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-950/20"
-                : "border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white"
-            }`}
-          >
-            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <rect x="3" y="3" width="7" height="7" />
-              <rect x="14" y="3" width="7" height="7" />
-              <rect x="14" y="14" width="7" height="7" />
-              <rect x="3" y="14" width="7" height="7" />
-            </svg>
-            Structured Clinical Findings
-            <span className="px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-600 dark:text-slate-300">
-              {data?.events_count ?? 0}
-            </span>
-          </button>
-        </div>
-
-        {activeTab === "note" && (
-          <div className="flex items-center gap-2 print:hidden mb-2">
-            {!isEditingNote && narrativeText && (
-              <button
-                onClick={() => setIsEditingNote(true)}
-                className="text-xs px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+      <main className="mx-auto max-w-[1400px] space-y-6 px-4 py-6 sm:px-6 lg:px-8 print:p-0">
+        <PageHeader
+          title="Clinical summary & CDS"
+          description="Review structured findings, edit the clinical note, and sign off AI-generated drafts."
+          actions={
+            <div className="flex flex-wrap items-center gap-2 print:hidden">
+              <ButtonLink
+                href={"/api/v1/summary/" + patientId + "/pdf"}
+                target="_blank"
+                rel="noreferrer"
+                icon="download"
               >
-                Edit Note
-              </button>
+                Download PDF
+              </ButtonLink>
+              <Button
+                variant={showFhir ? "subtle" : "secondary"}
+                icon="server"
+                onClick={() => setShowFhir((prev) => !prev)}
+              >
+                FHIR panel
+              </Button>
+            </div>
+          }
+        />
+
+        {/* Feedback messages */}
+        {statusMsg && (
+          <div
+            className={cx(
+              "flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs font-medium",
+              statusMsg.type === "ok"
+                ? "border-success-border bg-success-soft text-success"
+                : "border-danger-border bg-danger-soft text-danger"
             )}
+          >
+            <span className="flex items-center gap-2">
+              <Icon
+                name={statusMsg.type === "ok" ? "check-circle" : "alert-triangle"}
+                className="w-4 h-4 shrink-0"
+              />
+              {statusMsg.text}
+            </span>
             <button
-              onClick={generateNote}
-              disabled={generatingAi}
-              className="text-xs px-3 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/40 transition-colors flex items-center gap-1.5 font-medium disabled:opacity-50"
+              type="button"
+              onClick={() => setStatusMsg(null)}
+              className="rounded p-0.5 opacity-70 hover:bg-black/5 hover:opacity-100"
+              aria-label="Dismiss"
             >
-              {generatingAi ? (
-                <>
-                  <span className="w-3 h-3 border-2 border-purple-600/30 border-t-purple-600 rounded-full animate-spin" />
-                  Synthesizing with AI...
-                </>
-              ) : (
-                <>
-                  <svg className="w-3.5 h-3.5 text-purple-600" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M12 2l1.8 5.6L19.4 9l-4.6 3.7L16 18.4 12 15l-4 3.4 1.2-5.7L4.6 9l5.6-1.4z" />
-                  </svg>
-                  Regenerate with AI
-                </>
-              )}
+              <Icon name="x" className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
-      </div>
 
-      {/* TAB 1: EXECUTIVE CLINICAL NOTE */}
-      {activeTab === "note" && (
-        <div className="mt-6">
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
-            {/* Note Status Header */}
-            <div className="p-4 bg-slate-50/70 dark:bg-slate-800/40 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4 flex-wrap">
-              <div className="flex items-center gap-3">
-                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                  aiSummary?.status === "approved"
-                    ? "bg-emerald-500 text-white"
-                    : "bg-purple-500 text-white"
-                }`}>
-                  <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    {aiSummary?.status === "approved" ? (
-                      <polyline points="20 6 9 17 4 12" />
-                    ) : (
-                      <path d="M12 2l1.8 5.6L19.4 9l-4.6 3.7L16 18.4 12 15l-4 3.4 1.2-5.7L4.6 9l5.6-1.4z" />
+        {err && <ErrorBanner message={err} onRetry={loadData} />}
+
+        {/* Clinical alerts */}
+        {urgentAlerts.length > 0 && (
+          <div className="space-y-3">
+            {urgentAlerts.map((a) => (
+              <div
+                key={a.rule_id}
+                className="rounded-card border border-danger-border bg-danger-soft/60 p-4"
+              >
+                <div className="flex items-start gap-3">
+                  <Icon name="alert-triangle" className="mt-0.5 w-4 h-4 shrink-0 text-danger" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone="danger">Urgent clinical alert</Badge>
+                      <span className="text-sm font-semibold text-ink">{a.name}</span>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-5 text-ink-muted">{a.description}</p>
+                    {a.evidence && a.evidence.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {a.evidence.map((ev) => (
+                          <span
+                            key={ev.event_id}
+                            className="rounded-md border border-danger-border bg-surface px-2 py-0.5 text-[11px] text-ink-muted"
+                          >
+                            {ev.label}: <span className="font-medium text-ink">{String(ev.value)}</span>
+                          </span>
+                        ))}
+                      </div>
                     )}
-                  </svg>
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-                      Clinical Note Document
-                    </span>
-                    {aiSummary?.status === "approved" ? (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                        CLINICIAN APPROVED (v{aiSummary.version})
-                      </span>
-                    ) : aiSummary ? (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 dark:bg-purple-950/80 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-800">
-                        PENDING CLINICIAN APPROVAL (v{aiSummary.version})
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
-                        NOT GENERATED
-                      </span>
+                    {a.source_hint && (
+                      <p className="mt-1.5 font-mono text-[11px] text-danger">{a.source_hint}</p>
                     )}
                   </div>
-                  {aiSummary && (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Last modified on {new Date(aiSummary.created_at).toLocaleDateString()}
-                      {aiSummary.model_note && ` • ${aiSummary.model_note}`}
-                    </p>
-                  )}
                 </div>
               </div>
+            ))}
+          </div>
+        )}
 
-              {/* Sign-off & save controls */}
-              <div className="flex items-center gap-2 print:hidden">
-                {isEditingNote && (
-                  <button
-                    onClick={() => handleDecision("draft")}
-                    disabled={savingAction !== null}
-                    className="text-xs px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition-colors font-medium disabled:opacity-50"
-                  >
-                    {savingAction === "save" ? "Saving..." : "Save Draft"}
-                  </button>
-                )}
-                <button
-                  onClick={() => handleDecision("approve")}
-                  disabled={savingAction !== null || !narrativeText.trim()}
-                  className="text-xs px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors shadow-sm disabled:opacity-50 flex items-center gap-1.5"
+        {otherAlerts.length > 0 && (
+          <div className="space-y-2">
+            {otherAlerts.map((a) => {
+              const tone = alertTone(a.severity);
+              return (
+                <div
+                  key={a.rule_id}
+                  className={cx(
+                    "rounded-lg border px-4 py-3 text-xs",
+                    tone === "warning" && "border-warning-border bg-warning-soft/60",
+                    tone === "accent" && "border-accent-border bg-accent-soft/60",
+                    tone === "danger" && "border-danger-border bg-danger-soft/60"
+                  )}
                 >
-                  {savingAction === "approve" ? (
-                    <>
-                      <span className="w-3 h-3 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      Signing...
-                    </>
-                  ) : (
-                    <>
-                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                      Approve & Sign Note
-                    </>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone={tone}>{a.severity}</Badge>
+                    <span className="font-semibold text-ink">{a.name}</span>
+                    <span className="text-ink-muted">{a.description}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* FHIR Panel */}
+        {showFhir && (
+          <Card className="overflow-hidden">
+            <CardHeader
+              icon="server"
+              title="FHIR resource generation"
+              description="Export an R4 bundle for this patient and validate against HAPI (local)."
+              action={
+                <Button size="sm" variant="ghost" icon="x" onClick={() => setShowFhir(false)}>
+                  Close
+                </Button>
+              }
+            />
+            <div className="p-5">
+              <FhirPanel patientId={patientId} />
+            </div>
+          </Card>
+        )}
+
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
+          <div className="min-w-0 space-y-4">
+            {/* View tabs */}
+            <div className="flex items-center justify-between gap-3 border-b border-line">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setView("note")}
+                  className={cx(
+                    "relative flex items-center gap-2 px-3 py-2.5 text-[13px] font-medium transition-colors",
+                    view === "note"
+                      ? "text-accent"
+                      : "text-ink-muted hover:text-ink"
+                  )}
+                >
+                  <Icon name="file-text" className="w-3.5 h-3.5" />
+                  Clinical note
+                  {noteStatus === "approved" && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-success" title="Approved" />
+                  )}
+                  {view === "note" && (
+                    <span className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-accent" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("findings")}
+                  className={cx(
+                    "relative flex items-center gap-2 px-3 py-2.5 text-[13px] font-medium transition-colors",
+                    view === "findings"
+                      ? "text-accent"
+                      : "text-ink-muted hover:text-ink"
+                  )}
+                >
+                  <Icon name="list" className="w-3.5 h-3.5" />
+                  Structured findings
+                  <Badge mono>{data?.events_count ?? 0}</Badge>
+                  {view === "findings" && (
+                    <span className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-accent" />
                   )}
                 </button>
               </div>
-            </div>
 
-            {/* Note Content Area */}
-            <div className="p-6">
-              {loading ? (
-                <div className="py-12 text-center text-xs text-slate-400">
-                  Loading clinical note...
-                </div>
-              ) : isEditingNote ? (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                    Editing Clinical Narrative (Markdown / Text):
-                  </label>
-                  <textarea
-                    value={narrativeText}
-                    onChange={e => setNarrativeText(e.target.value)}
-                    rows={16}
-                    className="w-full text-xs font-mono leading-relaxed p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-950/40 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-purple-500 resize-y"
-                    placeholder="Enter or edit clinical narrative..."
-                  />
-                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-                    <span>You can edit directly before signing. All changes are versioned.</span>
-                    <button
-                      onClick={() => setIsEditingNote(false)}
-                      className="text-blue-600 hover:underline"
+              {view === "note" && (
+                <div className="flex items-center gap-2 pb-1.5 print:hidden">
+                  {!isEditingNote && narrativeText && (
+                    <Button
+                      size="sm"
+                      icon="edit"
+                      onClick={() => setIsEditingNote(true)}
                     >
-                      Exit edit mode
-                    </button>
-                  </div>
-                </div>
-              ) : narrativeText ? (
-                <div className="p-6 rounded-xl bg-slate-50/50 dark:bg-slate-950/40 border border-slate-100 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 leading-relaxed font-sans whitespace-pre-line space-y-4">
-                  {narrativeText}
-                </div>
-              ) : (
-                <div className="py-12 text-center bg-slate-50/30 dark:bg-slate-950/20 rounded-xl">
-                  <div className="w-10 h-10 rounded-full bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 mx-auto flex items-center justify-center mb-3">
-                    <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M12 2l1.8 5.6L19.4 9l-4.6 3.7L16 18.4 12 15l-4 3.4 1.2-5.7L4.6 9l5.6-1.4z" />
-                    </svg>
-                  </div>
-                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    No clinical note generated yet for this patient.
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto">
-                    Click "Regenerate with AI" to synthesize intake answers and documents into a structured clinical note.
-                  </p>
-                  <button
-                    onClick={generateNote}
+                      Edit note
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon="sparkle"
+                    loading={generatingAi}
                     disabled={generatingAi}
-                    className="mt-4 px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold transition-colors shadow-sm"
+                    onClick={generateNote}
                   >
-                    Generate Clinical Note
-                  </button>
+                    {generatingAi ? "Synthesizing..." : "Regenerate with AI"}
+                  </Button>
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
 
-      {/* TAB 2: STRUCTURED CLINICAL FINDINGS */}
-      {activeTab === "findings" && (
-        <div className="mt-6 space-y-6">
-          {data?.draft?.sections && data.draft.sections.length > 0 ? (
-            data.draft.sections.map(sec => (
-              <section key={sec.key} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
-                <div className="px-5 py-3.5 bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-blue-500" />
-                    {sec.title}
-                  </h3>
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    {sec.items.length} recorded item{sec.items.length > 1 ? "s" : ""}
-                  </span>
-                </div>
-                <div className="p-5 grid sm:grid-cols-2 gap-3">
-                  {sec.items.map(it => (
-                    <div key={it.event_id} className="p-3.5 rounded-xl border border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/30">
-                      <div className="text-xs font-medium text-slate-900 dark:text-slate-100 leading-snug">
-                        {formatValue(it.text)}
-                      </div>
-                      <div className="mt-2 flex items-center gap-2 text-[10px]">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-mono uppercase">
-                          {it.source}
-                        </span>
-                        {it.verification_status === "verified" && (
-                          <span className="text-emerald-600 font-medium">Verified</span>
+            {/* Clinical note */}
+            {view === "note" && (
+              <Card className="overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface-muted/40 px-5 py-4">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span
+                      className={cx(
+                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border",
+                        noteStatus === "approved"
+                          ? "border-success-border bg-success-soft text-success"
+                          : "border-accent-border bg-accent-soft text-accent"
+                      )}
+                    >
+                      <Icon
+                        name={noteStatus === "approved" ? "check" : "file-text"}
+                        className="w-4 h-4"
+                      />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-ink">Clinical note</span>
+                        {noteStatus === "approved" ? (
+                          <Badge tone="success">
+                            Clinician approved · v{aiSummary?.version}
+                          </Badge>
+                        ) : noteStatus === "pending" ? (
+                          <Badge tone="accent">
+                            Pending approval · v{aiSummary?.version}
+                          </Badge>
+                        ) : (
+                          <Badge>Not generated</Badge>
                         )}
                       </div>
+                      {aiSummary && (
+                        <p className="mt-0.5 text-[11px] text-ink-subtle">
+                          Last modified{" "}
+                          {new Date(aiSummary.created_at).toLocaleDateString()}
+                          {aiSummary.model_note ? ` · ${aiSummary.model_note}` : ""}
+                        </p>
+                      )}
                     </div>
-                  ))}
+                  </div>
+
+                  <div className="flex items-center gap-2 print:hidden">
+                    {isEditingNote && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={savingAction === "save"}
+                        disabled={savingAction !== null}
+                        onClick={() => handleDecision("draft")}
+                      >
+                        {savingAction === "save" ? "Saving..." : "Save draft"}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon="check"
+                      loading={savingAction === "approve"}
+                      disabled={savingAction !== null || !narrativeText.trim()}
+                      onClick={() => handleDecision("approve")}
+                      className="!border-success !bg-success hover:!bg-[#0B6550]"
+                    >
+                      {savingAction === "approve" ? "Signing..." : "Approve & sign"}
+                    </Button>
+                  </div>
                 </div>
-              </section>
-            ))
+
+                <div className="p-5">
+                  {loading ? (
+                    <LoadingState label="Loading clinical note..." />
+                  ) : isEditingNote ? (
+                    <div>
+                      <label
+                        className="label"
+                        htmlFor="clinical-note-editor"
+                      >
+                        Clinical narrative (text / markdown)
+                      </label>
+                      <textarea
+                        id="clinical-note-editor"
+                        value={narrativeText}
+                        onChange={(e) => setNarrativeText(e.target.value)}
+                        rows={16}
+                        className="input resize-y font-mono text-xs leading-6"
+                        placeholder="Enter or edit clinical narrative..."
+                      />
+                      <div className="mt-2 flex items-center justify-between gap-3 text-[11px] text-ink-subtle">
+                        <span>You can edit directly before signing. All changes are versioned.</span>
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingNote(false)}
+                          className="font-medium text-accent hover:underline"
+                        >
+                          Exit edit mode
+                        </button>
+                      </div>
+                    </div>
+                  ) : narrativeText ? (
+                    <div className="whitespace-pre-line rounded-lg border border-line bg-surface-muted/30 p-5 text-[13px] leading-6 text-ink">
+                      {narrativeText}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      icon="sparkle"
+                      title="No clinical note generated yet"
+                      description="Generate a clinical note to synthesize intake answers and uploaded documents into a structured narrative."
+                      action={
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          icon="sparkle"
+                          loading={generatingAi}
+                          onClick={generateNote}
+                        >
+                          Generate clinical note
+                        </Button>
+                      }
+                    />
+                  )}
+                </div>
+              </Card>
+            )}
+
+            {/* Structured findings */}
+            {view === "findings" && (
+              <div className="space-y-4">
+                {loading ? (
+                  <Card>
+                    <LoadingState label="Loading structured findings..." />
+                  </Card>
+                ) : data?.draft?.sections && data.draft.sections.length > 0 ? (
+                  data.draft.sections.map((sec) => (
+                    <Card key={sec.key} className="overflow-hidden">
+                      <CardHeader
+                        title={sec.title}
+                        action={
+                          <span className="text-[11px] text-ink-subtle num">
+                            {sec.items.length} recorded item{sec.items.length === 1 ? "" : "s"}
+                          </span>
+                        }
+                      />
+                      <div className="grid gap-2.5 p-5 sm:grid-cols-2">
+                        {sec.items.map((it) => (
+                          <div
+                            key={it.event_id}
+                            className="rounded-lg border border-line bg-surface-muted/30 p-3.5"
+                          >
+                            <div className="text-[13px] font-medium leading-snug text-ink">
+                              {formatValue(it.text)}
+                            </div>
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <Badge mono>{it.source}</Badge>
+                              {it.verification_status === "verified" && (
+                                <Badge tone="success">
+                                  <Icon name="check" className="w-3 h-3" />
+                                  Verified
+                                </Badge>
+                              )}
+                              {it.needs_review && <Badge tone="warning">Needs review</Badge>}
+                              {typeof it.confidence === "number" && it.confidence > 0 && (
+                                <span className="text-[10px] text-ink-subtle num">
+                                  {Math.round(it.confidence * 100)}% conf.
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  ))
+                ) : (
+                  <EmptyState
+                    className="bg-surface"
+                    icon="list"
+                    title="No structured findings documented"
+                    description="Structured facts will appear here once intake answers or documents are processed."
+                  />
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Right rail */}
+          <aside className="space-y-4">
+            <Card>
+              <CardHeader title="Summary metadata" icon="info" />
+              <div className="space-y-2.5 p-4">
+                <DataRow label="Patient ID">
+                  <span className="font-mono text-[11px]">{patientId}</span>
+                </DataRow>
+                <DataRow label="Draft status">
+                  {noteStatus === "approved" ? (
+                    <Badge tone="success">Approved</Badge>
+                  ) : noteStatus === "pending" ? (
+                    <Badge tone="accent">Pending review</Badge>
+                  ) : (
+                    <Badge>Not generated</Badge>
+                  )}
+                </DataRow>
+                {aiSummary && (
+                  <>
+                    <DataRow label="Version">v{aiSummary.version}</DataRow>
+                    <DataRow label="Generated">
+                      {new Date(aiSummary.created_at).toLocaleDateString()}
+                    </DataRow>
+                  </>
+                )}
+                <DataRow label="Structured facts">
+                  <span className="num">{data?.events_count ?? 0}</span>
+                </DataRow>
+                {data?.draft?.generated_at && (
+                  <DataRow label="Facts updated">
+                    {new Date(data.draft.generated_at).toLocaleDateString()}
+                  </DataRow>
+                )}
+              </div>
+            </Card>
+
+            <Card>
+              <CardHeader title="Records & tools" icon="folder" />
+              <div className="space-y-1.5 p-3">
+                <button
+                  type="button"
+                  onClick={loadVersions}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                >
+                  <Icon name="history" className="w-4 h-4" />
+                  Version history
+                </button>
+                <button
+                  type="button"
+                  onClick={loadAudit}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                >
+                  <Icon name="shield" className="w-4 h-4" />
+                  Audit trail
+                </button>
+                <button
+                  type="button"
+                  onClick={loadConsents}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                >
+                  <Icon name="lock" className="w-4 h-4" />
+                  Consent records
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFhir((prev) => !prev)}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                >
+                  <Icon name="server" className="w-4 h-4" />
+                  FHIR export
+                </button>
+              </div>
+            </Card>
+
+            {data?.draft?.stats && (
+              <Card>
+                <CardHeader title="Fact quality" icon="activity" />
+                <div className="space-y-2.5 p-4">
+                  <DataRow label="Total facts">{data.draft.stats.total_facts}</DataRow>
+                  <DataRow label="Low confidence">
+                    <span
+                      className={
+                        data.draft.stats.low_confidence > 0 ? "text-warning" : undefined
+                      }
+                    >
+                      {data.draft.stats.low_confidence}
+                    </span>
+                  </DataRow>
+                  <DataRow label="Pending verification">
+                    <span
+                      className={
+                        data.draft.stats.pending_verification > 0 ? "text-warning" : undefined
+                      }
+                    >
+                      {data.draft.stats.pending_verification}
+                    </span>
+                  </DataRow>
+                </div>
+              </Card>
+            )}
+          </aside>
+        </div>
+
+        {/* Version history dialog */}
+        <Dialog
+          open={showDrafts}
+          onClose={() => setShowDrafts(false)}
+          title="Summary version history"
+          description="Load a previous draft into the note editor."
+          size="lg"
+        >
+          {draftsList.length === 0 ? (
+            <p className="py-8 text-center text-xs text-ink-muted">No past drafts recorded.</p>
           ) : (
-            <div className="p-8 text-center text-slate-400 text-xs">
-              No structured findings documented.
+            <div className="space-y-2">
+              {draftsList.map((d) => (
+                <div
+                  key={d.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-line p-3.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-ink">Version {d.version}</span>
+                      <Badge tone={d.status === "approved" ? "success" : "neutral"}>
+                        {d.status}
+                      </Badge>
+                    </div>
+                    <div className="mt-1 text-[11px] text-ink-subtle">
+                      {new Date(d.created_at).toLocaleString()} by {d.actor}
+                    </div>
+                    {d.notes && (
+                      <div className="mt-0.5 text-[11px] italic text-ink-subtle">{d.notes}</div>
+                    )}
+                  </div>
+                  <Button size="sm" onClick={() => loadSpecificDraft(d.id)}>
+                    Load
+                  </Button>
+                </div>
+              ))}
             </div>
           )}
-        </div>
-      )}
+        </Dialog>
 
-      {/* VERSION HISTORY DRAWER / MODAL */}
-      {showDrafts && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[80vh] flex flex-col">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Summary Version History</h3>
-              <button onClick={() => setShowDrafts(false)} className="text-sm font-bold text-slate-400 hover:text-slate-600">&times;</button>
-            </div>
-            <div className="mt-4 flex-1 overflow-y-auto space-y-2.5">
-              {draftsList.length === 0 ? (
-                <p className="text-xs text-slate-500 py-6 text-center">No past drafts recorded.</p>
-              ) : (
-                draftsList.map(d => (
-                  <div key={d.id} className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 text-xs">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-slate-900 dark:text-white">Version {d.version}</span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                          d.status === "approved"
-                            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                            : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                        }`}>
-                          {d.status}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-1">
-                        {new Date(d.created_at).toLocaleString()} by {d.actor}
-                      </div>
-                      {d.notes && <div className="text-[11px] text-slate-400 italic mt-0.5">{d.notes}</div>}
-                    </div>
-                    <button
-                      onClick={() => loadSpecificDraft(d.id)}
-                      className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950 dark:text-blue-300 transition-colors"
-                    >
-                      Load
-                    </button>
+        {/* Audit log dialog */}
+        <Dialog
+          open={showAudit}
+          onClose={() => setShowAudit(false)}
+          title="Audit trail"
+          description={`Activity recorded for ${patientId}`}
+          size="lg"
+        >
+          {auditList.length === 0 ? (
+            <p className="py-8 text-center text-xs text-ink-muted">No audit entries recorded.</p>
+          ) : (
+            <div className="divide-y divide-line">
+              {auditList.map((a) => (
+                <div key={a.id} className="py-2.5 first:pt-0 last:pb-0">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-mono text-xs font-medium text-ink">{a.action}</span>
+                    <span className="text-[10px] text-ink-subtle">
+                      {new Date(a.created_at).toLocaleString()}
+                    </span>
                   </div>
-                ))
-              )}
+                  <div className="mt-0.5 text-[11px] text-ink-muted">
+                    Actor: {a.actor}
+                    {a.resource_type ? ` · ${a.resource_type}` : ""}
+                  </div>
+                </div>
+              ))}
             </div>
-          </div>
-        </div>
-      )}
+          )}
+        </Dialog>
 
-      {/* AUDIT LOG MODAL */}
-      {showAudit && (
-        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[80vh] flex flex-col">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Audit Trail</h3>
-              <button onClick={() => setShowAudit(false)} className="text-sm font-bold text-slate-400 hover:text-slate-600">&times;</button>
-            </div>
-            <div className="mt-4 flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-              {auditList.length === 0 ? (
-                <p className="text-xs text-slate-500 py-6 text-center">No audit log entries recorded.</p>
-              ) : (
-                auditList.map(a => (
-                  <div key={a.id} className="py-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-medium text-slate-800 dark:text-slate-200">{a.action}</span>
-                      <span className="text-[10px] text-slate-400">{new Date(a.created_at).toLocaleString()}</span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      Actor: {a.actor} {a.resource_type ? `• ${a.resource_type}` : ""}
+        {/* Consent dialog */}
+        <Dialog
+          open={showConsents}
+          onClose={() => setShowConsents(false)}
+          title="Consent records"
+          description={`Patient consents on file for ${patientId}`}
+          size="lg"
+        >
+          {consentsList.length === 0 ? (
+            <p className="py-8 text-center text-xs text-ink-muted">No consents recorded.</p>
+          ) : (
+            <div className="space-y-2">
+              {consentsList.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-start justify-between gap-3 rounded-lg border border-line p-3.5 text-xs"
+                >
+                  <div>
+                    <div className="font-semibold text-ink">{c.purpose}</div>
+                    <div className="mt-1 text-[11px] text-ink-muted">
+                      Granted {new Date(c.granted_at).toLocaleString()}
+                      {c.revoked_at
+                        ? ` · Revoked ${new Date(c.revoked_at).toLocaleString()}`
+                        : ""}
                     </div>
                   </div>
-                ))
-              )}
+                  <Badge tone={c.granted && !c.revoked_at ? "success" : "neutral"}>
+                    {c.granted && !c.revoked_at ? "Active" : "Inactive"}
+                  </Badge>
+                </div>
+              ))}
             </div>
-          </div>
-        </div>
-      )}
-
-      <footer className="mt-12 pt-6 border-t border-slate-200 dark:border-slate-800 text-center text-[11px] text-slate-400 dark:text-slate-500">
-        MediGraph Clinical Record System • HIPAA / GDPR Compliant Local Processing
-      </footer>
-    </main>
-    </div>
+          )}
+        </Dialog>
+      </main>
+    </ClinicalShell>
   );
 }

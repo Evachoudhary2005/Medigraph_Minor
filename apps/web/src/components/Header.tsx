@@ -23,7 +23,8 @@ export default function Header() {
   if (
     pathname === "/login" ||
     pathname?.startsWith("/clinician") ||
-    pathname?.startsWith("/patient")
+    pathname?.startsWith("/patient") ||
+    pathname?.startsWith("/admin")
   ) {
     return null;
   }
