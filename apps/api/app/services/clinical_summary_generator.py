@@ -168,10 +168,33 @@ def _gather_facts(patient_id: str, db: Session) -> dict:
         drug_class = norm.get("drug_class")
         indication = _indication_for(drug_class) if e.kind == "medication" else ""
 
+        fact_val = e.value
+        if (
+            e.kind == "intake_answer"
+            and fact_val
+            and p
+            and p.preferred_language
+            and not p.preferred_language.lower().startswith("en")
+            and any(ord(ch) > 127 for ch in str(fact_val))
+        ):
+            try:
+                from app.core.languages import is_auto, normalize_lang
+                from app.services.sarvam_client import translate_with_fallback
+                src_lang = "auto" if is_auto(p.preferred_language) else normalize_lang(p.preferred_language)
+                en_gloss = translate_with_fallback(
+                    str(fact_val),
+                    target_language="en-IN",
+                    source_language=src_lang,
+                )
+                if en_gloss and en_gloss.strip().lower() != str(fact_val).strip().lower():
+                    fact_val = f"{fact_val} (English: {en_gloss})"
+            except Exception:
+                pass
+
         facts.append({
             "kind": e.kind,
             "label": e.label,
-            "value": e.value,
+            "value": fact_val,
             "confidence": float(e.confidence or 0.0),
             "source": e.source,
             "status": e.verification_status,

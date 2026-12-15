@@ -118,15 +118,16 @@ def sarvam_chat(
         return None
 
 
+from app.core.languages import (
+    get_tts_speaker,
+    is_sarvam_translate_supported,
+    is_tts_supported,
+    to_sarvam_locale,
+)
+
+
 def _to_sarvam_locale(language: Optional[str]) -> str:
-    norm = (language or "en").strip().lower()
-    if norm in ("hi", "hi-in"):
-        return "hi-IN"
-    if norm in ("en", "en-in"):
-        return "en-IN"
-    if "-" in (language or ""):
-        return language  # e.g. bn-IN, ta-IN
-    return "en-IN"
+    return to_sarvam_locale(language, default="en-IN")
 
 
 def sarvam_tts(
@@ -145,8 +146,12 @@ def sarvam_tts(
         return None
 
     lang_code = _to_sarvam_locale(language)
+    if not is_tts_supported(lang_code):
+        log.info("Sarvam Bulbul TTS does not support language=%s; caller should use fallback", lang_code)
+        return None
+
     chosen_model = model or get_tts_model()
-    chosen_speaker = speaker or ("ritu" if lang_code == "hi-IN" else "ishita")
+    chosen_speaker = get_tts_speaker(lang_code, override=speaker)
 
     try:
         resp = client.text_to_speech.convert(
@@ -161,8 +166,40 @@ def sarvam_tts(
             return None
         return base64.b64decode(audios[0])
     except Exception as exc:
-        log.warning("Sarvam TTS failed (%s): %s", chosen_model, exc)
+        log.warning("Sarvam TTS failed (%s, lang=%s): %s", chosen_model, lang_code, exc)
         return None
+
+
+def _chunk_text(text: str, max_chars: int = 1800) -> list[str]:
+    """Split long text on paragraph/newline/sentence boundaries without exceeding max_chars."""
+    if len(text) <= max_chars:
+        return [text]
+    chunks: list[str] = []
+    cur = ""
+    for para in text.split("\n"):
+        candidate = f"{cur}\n{para}".strip() if cur else para
+        if len(candidate) <= max_chars:
+            cur = candidate
+            continue
+        if cur:
+            chunks.append(cur)
+            cur = ""
+        if len(para) <= max_chars:
+            cur = para
+        else:
+            # Hard split on spaces if a single paragraph exceeds max_chars
+            words = para.split(" ")
+            for w in words:
+                cand_w = f"{cur} {w}".strip() if cur else w
+                if len(cand_w) <= max_chars:
+                    cur = cand_w
+                else:
+                    if cur:
+                        chunks.append(cur)
+                    cur = w[:max_chars]
+    if cur:
+        chunks.append(cur)
+    return chunks
 
 
 def sarvam_translate(
@@ -172,7 +209,7 @@ def sarvam_translate(
     source_language: str = "en",
     model: Optional[str] = None,
 ) -> Optional[str]:
-    """Translate text via Sarvam Translate."""
+    """Translate text via Sarvam Translate, chunking safely past the 2000-char limit."""
     client = get_sarvam_client()
     cleaned = (text or "").strip()
     if client is None or not cleaned:
@@ -182,17 +219,65 @@ def sarvam_translate(
     tgt_code = _to_sarvam_locale(target_language)
     if src_code == tgt_code:
         return cleaned
+    if not is_sarvam_translate_supported(tgt_code):
+        return None
 
     chosen_model = model or get_translate_model()
+    chunks = _chunk_text(cleaned, max_chars=1800)
+    translated_parts: list[str] = []
     try:
-        resp = client.text.translate(
-            input=cleaned[:2000],
-            source_language_code=src_code,
-            target_language_code=tgt_code,
-            model=chosen_model,
-        )
-        translated = getattr(resp, "translated_text", None)
-        return translated.strip() if translated else None
+        for chunk in chunks:
+            resp = client.text.translate(
+                input=chunk,
+                source_language_code=src_code,
+                target_language_code=tgt_code,
+                model=chosen_model,
+            )
+            translated = getattr(resp, "translated_text", None)
+            if not translated:
+                return None
+            translated_parts.append(translated.strip())
+        return "\n".join(translated_parts)
     except Exception as exc:
-        log.warning("Sarvam translate failed (%s): %s", chosen_model, exc)
+        log.warning("Sarvam translate failed (%s, target=%s): %s", chosen_model, tgt_code, exc)
         return None
+
+
+def translate_with_fallback(
+    text: str,
+    *,
+    target_language: str,
+    source_language: str = "en",
+) -> Optional[str]:
+    """Translate text using Sarvam-Translate v1 for Indic languages, or Sarvam Chat otherwise."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return None
+    if target_language == source_language:
+        return cleaned
+
+    if is_sarvam_translate_supported(target_language):
+        res = sarvam_translate(
+            cleaned,
+            target_language=target_language,
+            source_language=source_language,
+        )
+        if res:
+            return res
+
+    # Fallback via Sarvam Chat for non-Indic languages (e.g., Spanish, Arabic, French)
+    out = sarvam_chat(
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    f"Translate the user's medical/UI text accurately into language '{target_language}'. "
+                    "Preserve meaning, numbers, and formatting. Return ONLY the translated text."
+                ),
+            },
+            {"role": "user", "content": cleaned},
+        ],
+        temperature=0.1,
+        max_tokens=1500,
+    )
+    return out or None

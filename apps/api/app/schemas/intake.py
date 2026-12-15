@@ -62,7 +62,8 @@ class IntakeChatRequest(BaseModel):
     message: str
     history: list[IntakeChatMessage] = []
     mode: str = "brief"
-    language: str = "en"
+    language: str = "auto"
+    stt_language: str | None = None
     source: str = "chat"
     question_id: str | None = None
     selected_value: Any = None
@@ -77,4 +78,7 @@ class IntakeChatResponse(BaseModel):
     total_count: int = 0
     ready_to_complete: bool = False
     model: str
+    language: str = "en-IN"
+    detected_language: str | None = None
+    tts_supported: bool = True
     session: IntakeSessionOut

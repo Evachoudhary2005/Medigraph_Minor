@@ -3,8 +3,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiPost } from "@/lib/api";
+import {
+  LANGUAGE_OPTIONS,
+  getLanguageLabel,
+  isHindiLang,
+  normalizeLangCode,
+} from "@/lib/languages";
 
-type Lang = "en" | "hi";
+type Lang = string;
 
 type ExistingPatient = {
   id: string;
@@ -126,24 +132,23 @@ export default function IntakePage() {
   const [idLocked, setIdLocked] = useState(false);
   const [autoRedirecting, setAutoRedirecting] = useState(false);
 
-  const t = (k: string) => TRANSLATIONS[k]?.[lang] ?? k;
+  const uiLang: "en" | "hi" = isHindiLang(lang) ? "hi" : "en";
+  const t = (k: string) => TRANSLATIONS[k]?.[uiLang] ?? k;
 
   useEffect(() => {
     setMounted(true);
 
-    // On first load (no ID typed yet), pick up the browser's preferred language.
-    // Anything starting with "hi" (hi, hi-IN, hi-Devanagari) -> Hindi, else English.
     try {
       const stored = window.localStorage.getItem("mg-intake-lang");
-      if (stored === "en" || stored === "hi") {
-        setLang(stored);
+      if (stored) {
+        setLang(normalizeLangCode(stored));
         return;
       }
-      const nav = (navigator.language || "en").toLowerCase();
+      const nav = (navigator.language || "auto").toLowerCase();
       if (nav.startsWith("hi")) {
-        setLang("hi");
+        setLang("hi-IN");
       } else {
-        setLang("en");
+        setLang("auto");
       }
     } catch {
       // ignore - leave default
@@ -167,9 +172,10 @@ export default function IntakePage() {
         if (match) {
           setExisting(match);
           // Auto-switch UI language to patient's preferred language
-          if (match.preferred_language === "hi" || match.preferred_language === "en") {
-            setLang(match.preferred_language as Lang);
-            try { window.localStorage.setItem("mg-intake-lang", match.preferred_language); } catch {}
+          if (match.preferred_language) {
+            const norm = normalizeLangCode(match.preferred_language);
+            setLang(norm);
+            try { window.localStorage.setItem("mg-intake-lang", norm); } catch {}
           }
           // Fetch summary stats
           try {
@@ -358,9 +364,60 @@ export default function IntakePage() {
           <div className={"lg:col-span-2 space-y-5 transition-all duration-700 delay-100 " + (mounted ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4")}>
 
             <FormCard index="01" title={t("s1.title")} description={t("s1.desc")} done={!!lang} accent="blue">
-              <div className="grid grid-cols-2 gap-3">
-                <LangTile checked={lang === "en"} onChange={() => { setLang("en"); try { window.localStorage.setItem("mg-intake-lang", "en"); } catch {} }} label="English" native="English" flag="EN" gradient="from-blue-500 to-indigo-500" />
-                <LangTile checked={lang === "hi"} onChange={() => { setLang("hi"); try { window.localStorage.setItem("mg-intake-lang", "hi"); } catch {} }} label={t("s1.hi")} native={t("s1.hi")} flag="HI" gradient="from-emerald-500 to-teal-500" />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <LangTile
+                  checked={lang === "auto"}
+                  onChange={() => {
+                    setLang("auto");
+                    try { window.localStorage.setItem("mg-intake-lang", "auto"); } catch {}
+                  }}
+                  label="Speak / type any language"
+                  native="Auto-detect"
+                  flag="🌐"
+                  gradient="from-indigo-500 to-purple-500"
+                />
+                <LangTile
+                  checked={lang === "en-IN" || lang === "en"}
+                  onChange={() => {
+                    setLang("en-IN");
+                    try { window.localStorage.setItem("mg-intake-lang", "en-IN"); } catch {}
+                  }}
+                  label="English"
+                  native="English"
+                  flag="EN"
+                  gradient="from-blue-500 to-indigo-500"
+                />
+                <LangTile
+                  checked={isHindiLang(lang)}
+                  onChange={() => {
+                    setLang("hi-IN");
+                    try { window.localStorage.setItem("mg-intake-lang", "hi-IN"); } catch {}
+                  }}
+                  label={t("s1.hi")}
+                  native="हिन्दी"
+                  flag="HI"
+                  gradient="from-emerald-500 to-teal-500"
+                />
+              </div>
+              <div className="mt-3">
+                <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                  Or pick another language (Tamil, Bengali, Marathi, Telugu, Urdu, etc.)
+                </label>
+                <select
+                  value={lang}
+                  onChange={e => {
+                    const next = e.target.value;
+                    setLang(next);
+                    try { window.localStorage.setItem("mg-intake-lang", next); } catch {}
+                  }}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                >
+                  {LANGUAGE_OPTIONS.map(opt => (
+                    <option key={opt.code} value={opt.code}>
+                      {getLanguageLabel(opt.code)}
+                    </option>
+                  ))}
+                </select>
               </div>
             </FormCard>
 

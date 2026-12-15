@@ -5,8 +5,9 @@ import logging
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
+from app.core.languages import is_auto, is_tts_supported, normalize_lang
 from app.services.speech import transcribe_file
-from app.services.sarvam_client import sarvam_translate, sarvam_tts
+from app.services.sarvam_client import sarvam_tts, translate_with_fallback
 
 log = logging.getLogger("medigraph.speech")
 router = APIRouter(prefix="/speech", tags=["speech"])
@@ -23,19 +24,21 @@ async def transcribe(
     file: UploadFile = File(...),
     language: str | None = Form(None),
     mode: str = Form("transcribe"),
+    auto_detect: bool = Form(True),
 ):
     raw_ct = (file.content_type or "").split(";")[0].strip().lower()
-    log.info("incoming file: name=%r content_type=%r language=%r mode=%r",
-             file.filename, file.content_type, language, mode)
+    log.info("incoming file: name=%r content_type=%r language=%r mode=%r auto_detect=%s",
+             file.filename, file.content_type, language, mode, auto_detect)
 
     if raw_ct and raw_ct not in ALLOWED:
         raise HTTPException(415, f"unsupported content-type: {file.content_type}")
 
     lang = None
-    if language:
-        norm = language.strip()
-        if norm in ("en", "hi", "en-IN", "hi-IN"):
-            lang = norm
+    if language and not is_auto(language):
+        # If auto_detect is True and caller only sent a fallback, still let Saaras auto-detect;
+        # when caller explicitly disables auto_detect (or passes a locked language), forward the hint.
+        if not auto_detect:
+            lang = normalize_lang(language)
 
     allowed_modes = {"transcribe", "translate", "verbatim", "translit", "codemix"}
     chosen_mode = mode if mode in allowed_modes else "transcribe"
@@ -87,17 +90,31 @@ def speak(payload: SpeakRequest):
     text = (payload.text or "").strip()
     if not text:
         raise HTTPException(400, "text cannot be empty")
-    if payload.translate_from and payload.language == "hi":
-        translated = sarvam_translate(
-            text,
-            target_language="hi",
-            source_language=payload.translate_from,
+
+    target_lang = normalize_lang(payload.language, default="en-IN")
+    if is_auto(target_lang):
+        target_lang = "en-IN"
+
+    if not is_tts_supported(target_lang):
+        raise HTTPException(
+            422,
+            detail=f"tts_unsupported_for_language:{target_lang}",
         )
-        if translated:
-            text = translated
+
+    if payload.translate_from:
+        src_lang = normalize_lang(payload.translate_from, default="en-IN")
+        if src_lang != target_lang:
+            translated = translate_with_fallback(
+                text,
+                target_language=target_lang,
+                source_language=src_lang,
+            )
+            if translated:
+                text = translated
+
     audio_bytes = sarvam_tts(
         text,
-        language=payload.language,
+        language=target_lang,
         speaker=payload.speaker,
     )
     if not audio_bytes:

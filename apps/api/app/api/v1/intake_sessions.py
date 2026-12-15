@@ -3,6 +3,7 @@ from uuid import uuid4
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from app.core.languages import is_auto, normalize_lang
 from app.db.session import get_db
 from app.models.patient import Patient
 from app.models.intake import IntakeSession, IntakeAnswer
@@ -16,6 +17,7 @@ from app.schemas.intake import (
     IntakeChatResponse,
 )
 from app.services.intake_assistant import build_initial_greeting, run_intake_turn
+from app.services.intake_localization import localize_text
 
 router = APIRouter(tags=["intake"])
 
@@ -43,7 +45,7 @@ def create_session(patient_id: str, payload: IntakeSessionCreate, db: Session = 
         return _session_out(existing)
     s = IntakeSession(
         id=str(uuid4()), patient_id=patient_id,
-        questionnaire_id="gm_v1", language=payload.language,
+        questionnaire_id="gm_v1", language=normalize_lang(payload.language)[:8],
     )
     db.add(s); db.commit(); db.refresh(s)
     return _session_out(s)
@@ -118,7 +120,7 @@ def init_chat_intake(session_id: str, payload: IntakeChatInitRequest, db: Sessio
     if not s:
         raise HTTPException(404, "session not found")
 
-    lang = payload.language if payload.language in ("en", "hi") else (s.language or "en")
+    lang = "auto" if is_auto(payload.language) else normalize_lang(payload.language)
     mode = payload.mode if payload.mode in ("brief", "returning", "full") else "brief"
     turn = build_initial_greeting(
         current_answers=_answers_map(s),
@@ -135,6 +137,9 @@ def init_chat_intake(session_id: str, payload: IntakeChatInitRequest, db: Sessio
         total_count=turn.get("total_count", 0),
         ready_to_complete=bool(turn.get("ready_to_complete")),
         model=turn["model"],
+        language=turn.get("language", "en-IN"),
+        detected_language=turn.get("detected_language"),
+        tts_supported=bool(turn.get("tts_supported", True)),
         session=_session_out(s),
     )
 
@@ -148,7 +153,11 @@ def chat_intake(session_id: str, payload: IntakeChatRequest, db: Session = Depen
         raise HTTPException(400, "message cannot be empty")
 
     current_answers = _answers_map(s)
-    lang = payload.language if payload.language in ("en", "hi") else (s.language or "en")
+    lang = "auto" if is_auto(payload.language) else normalize_lang(payload.language)
+    stt_lang = (
+        None if not payload.stt_language or is_auto(payload.stt_language)
+        else normalize_lang(payload.stt_language)
+    )
     mode = payload.mode if payload.mode in ("brief", "returning", "full") else "brief"
     src = "voice" if payload.source == "voice" else "chat"
 
@@ -159,6 +168,7 @@ def chat_intake(session_id: str, payload: IntakeChatRequest, db: Session = Depen
         questionnaire_id=s.questionnaire_id or "gm_v1",
         mode=mode,
         language=lang,
+        stt_language=stt_lang,
         question_id=payload.question_id,
         selected_value=payload.selected_value,
     )
@@ -173,7 +183,19 @@ def chat_intake(session_id: str, payload: IntakeChatRequest, db: Session = Depen
             confidence=0.95 if payload.question_id == qid else 0.92,
         )
 
-    if turn.get("extracted_answers"):
+    detected_lang = turn.get("detected_language") or turn.get("language")
+    session_dirty = bool(turn.get("extracted_answers"))
+    if detected_lang and not is_auto(detected_lang):
+        db_lang = detected_lang[:8]
+        if s.language != db_lang:
+            s.language = db_lang
+            session_dirty = True
+        p = db.get(Patient, s.patient_id)
+        if p and p.preferred_language != db_lang:
+            p.preferred_language = db_lang
+            session_dirty = True
+
+    if session_dirty:
         db.commit()
         db.refresh(s)
 
@@ -186,8 +208,48 @@ def chat_intake(session_id: str, payload: IntakeChatRequest, db: Session = Depen
         total_count=turn.get("total_count", 0),
         ready_to_complete=bool(turn.get("ready_to_complete")),
         model=turn["model"],
+        language=turn.get("language", "en-IN"),
+        detected_language=detected_lang,
+        tts_supported=bool(turn.get("tts_supported", True)),
         session=_session_out(s),
     )
+
+
+@router.get("/intake-ui-strings")
+def get_intake_ui_strings(lang: str = "en-IN"):
+    """Return localized UI chrome strings for the intake page in any language."""
+    target = "en-IN" if is_auto(lang) else normalize_lang(lang)
+    base = {
+        "home": "Home",
+        "chat_voice_intake": "Chat & Voice Intake",
+        "title": "Sarvam AI Medical Intake",
+        "saved": "Saved",
+        "prior_reports": "Prior Reports",
+        "voice_on": "Voice On",
+        "voice_off": "Off",
+        "complete_intake": "Complete Intake",
+        "speak": "Speak",
+        "stop": "Stop",
+        "listening": "Listening",
+        "mic_error": "Mic error",
+        "send": "Send",
+        "input_placeholder": "Speak or type in any language...",
+        "thinking": "Sarvam AI is updating your intake...",
+        "upload_report": "Upload Prescription / Lab Report",
+        "skip_and_complete": "Complete Intake & View Report",
+        "confirm_selection": "Confirm Selection",
+        "read": "Read",
+        "listen": "Listen",
+        "report_ready": "Your report is ready",
+        "preparing_report": "Preparing your report",
+        "sent_to_physician": "Sent to your physician",
+        "open_dashboard": "Open My Patient Dashboard →",
+        "back_to_chat": "Back to intake chat",
+    }
+    if target.lower().startswith("en"):
+        return {"language": target, "strings": base}
+    localized = {k: localize_text(v, target) for k, v in base.items()}
+    return {"language": target, "strings": localized}
 
 @router.post("/intake-sessions/{session_id}/complete", response_model=IntakeSessionOut)
 def complete_session(session_id: str, db: Session = Depends(get_db)):

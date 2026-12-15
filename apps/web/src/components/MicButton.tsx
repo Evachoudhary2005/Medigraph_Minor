@@ -2,13 +2,20 @@
 import { useRef, useState } from "react";
 
 type Props = {
-  language: "en" | "hi";
-  onResult: (text: string, confidence: number) => void;
+  language?: string;
+  autoDetect?: boolean;
+  onResult: (text: string, confidence: number, detectedLanguage?: string) => void;
   disabled?: boolean;
   labels?: { speak?: string; stop?: string; listening?: string; error?: string };
 };
 
-export default function MicButton({ language, onResult, disabled, labels }: Props) {
+export default function MicButton({
+  language = "auto",
+  autoDetect = true,
+  onResult,
+  disabled,
+  labels,
+}: Props) {
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -64,13 +71,14 @@ export default function MicButton({ language, onResult, disabled, labels }: Prop
     try {
       const fd = new FormData();
       fd.append("file", blob, "clip.webm");
-      fd.append("language", language);
+      fd.append("language", language || "auto");
+      fd.append("auto_detect", autoDetect ? "true" : "false");
       const r = await fetch("/api/v1/speech/transcribe", { method: "POST", body: fd });
       if (!r.ok) throw new Error(await r.text());
       const j = await r.json();
-      onResult(j.text ?? "", j.confidence ?? 0);
+      onResult(j.text ?? "", j.confidence ?? 0, j.language_code || j.language);
     } catch (e: any) {
-      setErr("Transcribe error: " + (e?.message ?? String(e)));
+      setErr((labels?.error ?? "Transcribe error") + ": " + (e?.message ?? String(e)));
     } finally {
       setBusy(false);
     }

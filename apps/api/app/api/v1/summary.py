@@ -278,10 +278,18 @@ def generate_ai_summary(patient_id: str, actor: str = "clinician",
 
     result = generate_narrative(patient_id, db)
 
+    from app.core.languages import is_auto, is_english, normalize_lang
+    from app.services.sarvam_client import translate_with_fallback
+
+    raw_pref = p.preferred_language or "en-IN"
+    target_lang = "en-IN" if is_auto(raw_pref) else normalize_lang(raw_pref)
     narrative_patient = result["narrative"]
-    if (p.preferred_language or "en") == "hi" and result.get("narrative") and not result.get("error"):
-        from app.services.sarvam_client import sarvam_translate
-        translated = sarvam_translate(result["narrative"], target_language="hi", source_language="en")
+    if not is_english(target_lang) and result.get("narrative") and not result.get("error"):
+        translated = translate_with_fallback(
+            result["narrative"],
+            target_language=target_lang,
+            source_language="en-IN",
+        )
         if translated:
             narrative_patient = translated
 
@@ -332,7 +340,7 @@ def generate_ai_summary(patient_id: str, actor: str = "clinician",
         "patient_id": patient_id,
         "narrative": result["narrative"],
         "narrative_patient": narrative_patient,
-        "language": p.preferred_language or "en",
+        "language": target_lang,
         "model": result.get("model"),
         "generated_at": result.get("generated_at"),
         "facts_used": result.get("facts_used", 0),

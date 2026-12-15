@@ -12,6 +12,13 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+from app.core.languages import (
+    is_auto,
+    normalize_lang,
+    to_sarvam_stt_lang,
+    to_short_lang,
+    to_whisper_lang,
+)
 from app.services.sarvam_client import get_sarvam_client, get_stt_model
 
 logger = logging.getLogger("medigraph.speech")
@@ -22,13 +29,6 @@ os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 _whisper_model = None
 _whisper_lock = threading.Lock()
 _WHISPER_SIZE = "small"
-
-_LANG_TO_SARVAM = {
-    "en": "en-IN",
-    "en-in": "en-IN",
-    "hi": "hi-IN",
-    "hi-in": "hi-IN",
-}
 
 _EXT_TO_CODEC = {
     ".wav": "wav",
@@ -56,20 +56,15 @@ _EXT_TO_MIME = {
 
 
 def _to_sarvam_lang(language: Optional[str]) -> str:
-    if not language:
-        return "unknown"
-    norm = language.strip().lower()
-    if norm in _LANG_TO_SARVAM:
-        return _LANG_TO_SARVAM[norm]
-    if "-" in language:
-        return language
-    return "unknown"
+    return to_sarvam_stt_lang(language)
 
 
 def _from_sarvam_lang(language_code: Optional[str], fallback: Optional[str]) -> str:
-    if not language_code or language_code == "unknown":
-        return fallback or "en"
-    return language_code.split("-")[0].lower()
+    if not language_code or is_auto(language_code):
+        if fallback and not is_auto(fallback):
+            return to_short_lang(fallback, default="en")
+        return "en"
+    return to_short_lang(language_code, default="en")
 
 
 def _transcribe_with_sarvam(path: str, language: Optional[str] = None, mode: str = "transcribe") -> Optional[dict]:
@@ -96,12 +91,17 @@ def _transcribe_with_sarvam(path: str, language: Optional[str] = None, mode: str
 
     text = (getattr(resp, "transcript", None) or "").strip()
     detected_code = getattr(resp, "language_code", None)
+    resolved_bcp47 = (
+        normalize_lang(detected_code)
+        if detected_code and not is_auto(detected_code)
+        else (normalize_lang(sarvam_lang) if not is_auto(sarvam_lang) else "en-IN")
+    )
     prob = float(getattr(resp, "language_probability", None) or (0.95 if text else 0.0))
 
     return {
         "text": text,
         "language": _from_sarvam_lang(detected_code, language),
-        "language_code": detected_code or sarvam_lang,
+        "language_code": resolved_bcp47,
         "language_probability": prob,
         "confidence": prob if text else 0.0,
         "duration_s": 0.0,
@@ -129,7 +129,7 @@ def _confidence_from_segments(segments) -> float:
 
 def _transcribe_with_whisper(path: str, language: Optional[str] = None) -> dict:
     model = _get_whisper_model()
-    lang_short = language.split("-")[0].lower() if language else None
+    lang_short = to_whisper_lang(language)
     segments, info = model.transcribe(
         path,
         language=lang_short,
@@ -154,9 +154,11 @@ def _transcribe_with_whisper(path: str, language: Optional[str] = None) -> dict:
         )
         segments = list(segments)
         text = " ".join(s.text.strip() for s in segments).strip()
+    detected_short = info.language or lang_short or "en"
     return {
         "text": text,
-        "language": info.language,
+        "language": detected_short,
+        "language_code": normalize_lang(detected_short),
         "language_probability": float(info.language_probability or 0.0),
         "confidence": _confidence_from_segments(segments),
         "duration_s": float(info.duration or 0.0),

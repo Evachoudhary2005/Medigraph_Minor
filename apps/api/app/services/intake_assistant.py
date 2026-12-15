@@ -1,9 +1,9 @@
 """Conversational medical intake assistant powered by Sarvam AI.
 
-Conducts bilingual (English / Hindi / Hinglish) patient intake using
-sarvam-105b-conversations, extracts structured answers aligned with the
-active MediGraph questionnaire schema, and exposes the next active
-question + pre-defined clickable options for unified chat UI rendering.
+Conducts multilingual patient intake across Indian and global languages using
+sarvam-105b-conversations, extracts canonical structured answers aligned with
+the MediGraph questionnaire schema, and localizes the active question + options
+into the patient's active/detected language.
 """
 from __future__ import annotations
 
@@ -11,7 +11,18 @@ import json
 import logging
 from typing import Any, Optional
 
+from app.core.languages import (
+    get_language_spec,
+    is_auto,
+    is_tts_supported,
+    normalize_lang,
+)
 from app.data.questionnaire_gm import REGISTRY
+from app.services.intake_localization import (
+    TEMPLATES_EN,
+    localize_template,
+    localize_text,
+)
 from app.services.sarvam_client import get_chat_model, sarvam_chat
 
 log = logging.getLogger("medigraph.intake_assistant")
@@ -74,13 +85,14 @@ def _compute_progress(questions: list[dict], answers: dict[str, Any]) -> tuple[l
 def _build_active_question(question: Optional[dict], language: str) -> Optional[dict]:
     if not question:
         return None
+    target_lang = "en-IN" if is_auto(language) else normalize_lang(language)
     qtype = question["type"]
     options: list[dict] = []
     if qtype in ("single_choice", "multi_choice"):
         for opt in question.get("options", []):
             options.append({
                 "value": opt["value"],
-                "label": opt["label_hi"] if language == "hi" else opt["label_en"],
+                "label": localize_text(opt["label_en"], target_lang, opt.get("label_hi")),
                 "label_en": opt["label_en"],
                 "label_hi": opt["label_hi"],
             })
@@ -88,13 +100,13 @@ def _build_active_question(question: Optional[dict], language: str) -> Optional[
         options = [
             {
                 "value": "yes",
-                "label": "हाँ (Yes)" if language == "hi" else "Yes",
+                "label": localize_template("yes", target_lang),
                 "label_en": "Yes",
                 "label_hi": "हाँ",
             },
             {
                 "value": "no",
-                "label": "नहीं (No)" if language == "hi" else "No",
+                "label": localize_template("no", target_lang),
                 "label_en": "No",
                 "label_hi": "नहीं",
             },
@@ -103,7 +115,7 @@ def _build_active_question(question: Optional[dict], language: str) -> Optional[
         for p in _DURATION_PRESETS:
             options.append({
                 "value": p["value"],
-                "label": p["label_hi"] if language == "hi" else p["label_en"],
+                "label": localize_text(p["label_en"], target_lang, p.get("label_hi")),
                 "label_en": p["label_en"],
                 "label_hi": p["label_hi"],
             })
@@ -111,7 +123,7 @@ def _build_active_question(question: Optional[dict], language: str) -> Optional[
     return {
         "id": question["id"],
         "type": qtype,
-        "text": question["text_hi"] if language == "hi" else question["text_en"],
+        "text": localize_text(question["text_en"], target_lang, question.get("text_hi")),
         "text_en": question["text_en"],
         "text_hi": question["text_hi"],
         "options": options,
@@ -134,9 +146,9 @@ def _validate_single_value(q: dict, val: Any) -> Any:
 
     if qtype == "yes_no":
         s = str(val).strip().lower()
-        if s in ("yes", "true", "haan", "ha", "हाँ", "हां"):
+        if s in ("yes", "true", "haan", "ha", "ji", "ji haan", "हाँ", "हां", "ہاں", "جی ہاں"):
             return "yes"
-        if s in ("no", "false", "nahi", "nahin", "नहीं", "नही"):
+        if s in ("no", "false", "nahi", "nahin", "na", "नहीं", "नही", "نہیں"):
             return "no"
         return None
 
@@ -207,19 +219,18 @@ def build_initial_greeting(
     current_answers: dict[str, Any],
     questionnaire_id: str = "gm_v1",
     mode: str = "brief",
-    language: str = "en",
+    language: str = "auto",
 ) -> dict[str, Any]:
     """Return the initial assistant greeting and the first unanswered question."""
     questions = _get_questionnaire_questions(questionnaire_id, mode)
     q_by_id = {q["id"]: q for q in questions}
     _, missing, completed, total = _compute_progress(questions, current_answers)
 
+    auto_mode = is_auto(language)
+    effective_lang = "en-IN" if auto_mode else normalize_lang(language)
+
     if not missing:
-        reply = (
-            "आपकी प्रवेश जानकारी पहले से दर्ज है। यदि आपके पास कोई पर्चा या लैब रिपोर्ट है तो नीचे 📎 से अपलोड करें, या रिपोर्ट तैयार करने के लिए 'प्रवेश पूर्ण करें' चुनें।"
-            if language == "hi"
-            else "Your intake answers are already recorded! You can upload a prescription or lab report below for review, or complete your intake to generate your summary."
-        )
+        reply = localize_template("greeting_done", effective_lang)
         return {
             "reply": reply,
             "extracted_answers": {},
@@ -229,33 +240,33 @@ def build_initial_greeting(
             "total_count": total,
             "ready_to_complete": True,
             "model": "sarvam:intake-init",
+            "language": effective_lang,
+            "detected_language": None if auto_mode else effective_lang,
+            "tts_supported": is_tts_supported(effective_lang),
         }
 
     first_q = q_by_id[missing[0]]
-    q_txt = first_q["text_hi"] if language == "hi" else first_q["text_en"]
+    q_txt = localize_text(first_q["text_en"], effective_lang, first_q.get("text_hi"))
 
-    if language == "hi":
-        intro = (
-            "वापसी पर स्वागत है! हमारे पास आपका पुराना रिकॉर्ड मौजूद है। "
-            if mode == "returning"
-            else "नमस्ते! मैं सर्वम मेडिकल प्रवेश सहायक हूँ। आप बोलकर, लिखकर, या नीचे दिए गए विकल्प चुनकर उत्तर दे सकते हैं। "
-        )
+    if mode == "returning":
+        intro = localize_template("greeting_returning", effective_lang)
+    elif auto_mode:
+        intro = TEMPLATES_EN["greeting_auto"]
     else:
-        intro = (
-            "Welcome back! We have your prior records on file. "
-            if mode == "returning"
-            else "Hello! I am your Sarvam medical intake assistant. You can speak, type, or tap the options below. "
-        )
+        intro = localize_template("greeting_new", effective_lang)
 
     return {
         "reply": f"{intro}{q_txt}",
         "extracted_answers": {},
-        "active_question": _build_active_question(first_q, language),
+        "active_question": _build_active_question(first_q, effective_lang),
         "missing_questions": missing,
         "completed_count": completed,
         "total_count": total,
         "ready_to_complete": False,
         "model": "sarvam:intake-init",
+        "language": effective_lang,
+        "detected_language": None if auto_mode else effective_lang,
+        "tts_supported": is_tts_supported(effective_lang),
     }
 
 
@@ -266,11 +277,12 @@ def run_intake_turn(
     current_answers: dict[str, Any],
     questionnaire_id: str = "gm_v1",
     mode: str = "brief",
-    language: str = "en",
+    language: str = "auto",
+    stt_language: Optional[str] = None,
     question_id: Optional[str] = None,
     selected_value: Any = None,
 ) -> dict[str, Any]:
-    """Process one patient turn, extract answers, and determine the next question."""
+    """Process one patient turn, detect language, extract answers, and localize next prompt."""
     questions = _get_questionnaire_questions(questionnaire_id, mode)
     q_by_id = {q["id"]: q for q in questions}
 
@@ -307,16 +319,36 @@ def run_intake_turn(
             "or tap 'Complete Intake' to finish."
         )
 
+    fallback_lang = (
+        normalize_lang(stt_language)
+        if stt_language and not is_auto(stt_language)
+        else ("en-IN" if is_auto(language) else normalize_lang(language))
+    )
+    spec = get_language_spec(fallback_lang)
+    fallback_label = f"{spec.name} ({spec.code})" if spec else fallback_lang
+    stt_hint = (
+        f"Voice STT detected language hint: {normalize_lang(stt_language)}. "
+        if stt_language and not is_auto(stt_language)
+        else ""
+    )
+
     lang_instruction = (
-        "Respond in polite, simple Hindi (Devanagari script) unless the patient clearly prefers Hinglish."
-        if language == "hi"
-        else "Respond in warm, clear, simple English (unless the patient writes in Hindi/Hinglish, in which case match their language naturally)."
+        f"{stt_hint}Detect the exact language, script, and style of the patient's latest USER message "
+        "(e.g., English, Hindi Devanagari, Hinglish in Roman script, Urdu Nastaliq or Roman Urdu, "
+        "Bengali, Tamil, Telugu, Marathi, Gujarati, Kannada, Malayalam, Punjabi, Odia, Assamese, or any other language). "
+        "Write 'reply' in the EXACT same language and script the patient used in their latest USER message "
+        "(if they wrote/spoke in Tamil, reply in Tamil; if in Bengali, reply in Bengali; if in Romanized Hinglish/Urdu, "
+        "reply naturally in that same Romanized style). "
+        f"Only if the patient's latest message has no clear language (e.g., a bare number or button tap), respond in {fallback_label}. "
+        "Always set 'detected_language' to the BCP-47 language code of the patient's message "
+        "(e.g., 'en-IN', 'hi-IN', 'bn-IN', 'ta-IN', 'te-IN', 'mr-IN', 'gu-IN', 'kn-IN', 'ml-IN', 'pa-IN', 'od-IN', 'ur-IN', 'as-IN')."
     )
 
     system_prompt = (
         "You are MediGraph's conversational pre-consultation intake assistant powered by Sarvam AI.\n"
         "YOUR JOB:\n"
-        "1. Extract ONLY what the PATIENT reported in their latest USER message into extracted_answers.\n"
+        "1. Extract ONLY what the PATIENT reported in their latest USER message into extracted_answers,\n"
+        "   always mapping choice/yes_no/duration values to the canonical English schema values/format below.\n"
         "   NEVER copy the assistant's question text into extracted_answers.\n"
         "2. Reply empathetically in 1-2 short sentences, acknowledging what they shared and asking the NEXT unanswered question.\n"
         "3. NEVER diagnose, NEVER prescribe medication, and NEVER give medical advice.\n"
@@ -326,7 +358,8 @@ def run_intake_turn(
         f"{schema_text}\n\n"
         "OUTPUT FORMAT (valid JSON only, no markdown fences):\n"
         "{\n"
-        '  "reply": "<short empathetic response + next question or upload/complete prompt>",\n'
+        '  "detected_language": "<BCP-47 code e.g. hi-IN, ta-IN, bn-IN, en-IN, ur-IN>",\n'
+        '  "reply": "<short empathetic response + next question or upload/complete prompt in patient language>",\n'
         '  "extracted_answers": { "<question_id>": <value matching schema type/option values> }\n'
         "}\n"
         "Only include keys in extracted_answers that the patient actually provided or clarified in this message."
@@ -350,6 +383,7 @@ def run_intake_turn(
     )
 
     llm_extracted: dict[str, Any] = {}
+    llm_detected_lang = ""
     reply = ""
     used_model = f"sarvam:{model_name}"
 
@@ -357,9 +391,19 @@ def run_intake_turn(
         try:
             parsed = json.loads(raw)
             reply = str(parsed.get("reply") or "").strip()
+            llm_detected_lang = str(parsed.get("detected_language") or "").strip()
             llm_extracted = _validate_extracted(parsed.get("extracted_answers") or {}, q_by_id)
         except Exception as exc:
             log.warning("Failed to parse Sarvam intake JSON: %s", exc)
+
+    if llm_detected_lang and not is_auto(llm_detected_lang):
+        effective_lang = normalize_lang(llm_detected_lang)
+    elif stt_language and not is_auto(stt_language):
+        effective_lang = normalize_lang(stt_language)
+    elif not is_auto(language):
+        effective_lang = normalize_lang(language)
+    else:
+        effective_lang = "en-IN"
 
     extracted = {**llm_extracted, **direct_extracted}
     if missing_pre and missing_pre[0] not in extracted:
@@ -374,26 +418,22 @@ def run_intake_turn(
         used_model = "fallback:rule"
 
         if next_q:
-            q_txt = next_q["text_hi"] if language == "hi" else next_q["text_en"]
-            reply = (
-                f"धन्यवाद, मैंने यह दर्ज कर लिया है। {q_txt}"
-                if language == "hi"
-                else f"Thank you, I have noted that. {q_txt}"
-            )
+            q_txt = localize_text(next_q["text_en"], effective_lang, next_q.get("text_hi"))
+            noted = localize_template("fallback_noted", effective_lang)
+            reply = f"{noted} {q_txt}"
         else:
-            reply = (
-                "धन्यवाद! सभी आवश्यक प्रश्न पूरे हो गए हैं। यदि आपके पास कोई पर्चा या लैब रिपोर्ट है तो 📎 से अपलोड करें, या 'प्रवेश पूर्ण करें' पर क्लिक करें।"
-                if language == "hi"
-                else "Thank you! All intake questions are complete. You can attach a prescription or lab report below for review, or click Complete Intake."
-            )
+            reply = localize_template("fallback_done", effective_lang)
 
     return {
         "reply": reply,
         "extracted_answers": extracted,
-        "active_question": _build_active_question(next_q, language),
+        "active_question": _build_active_question(next_q, effective_lang),
         "missing_questions": missing_after,
         "completed_count": completed_after,
         "total_count": total_after,
         "ready_to_complete": len(missing_after) == 0,
         "model": used_model,
+        "language": effective_lang,
+        "detected_language": effective_lang,
+        "tts_supported": is_tts_supported(effective_lang),
     }

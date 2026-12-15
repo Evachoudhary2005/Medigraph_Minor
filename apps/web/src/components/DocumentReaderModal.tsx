@@ -1,5 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import {
+  isEnglishLang,
+  isHindiLang,
+  speakWithBrowserFallback,
+  stopBrowserSpeech,
+} from "@/lib/languages";
 
 type Region = {
   text: string;
@@ -63,7 +69,7 @@ export type DocumentDetail = {
 
 type Props = {
   documentId: string | null;
-  lang: "en" | "hi";
+  lang: string;
   onClose: () => void;
 };
 
@@ -108,6 +114,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
         audioRef.current.pause();
         audioRef.current = null;
       }
+      stopBrowserSpeech();
     };
   }, [documentId]);
 
@@ -122,6 +129,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
 
   if (!documentId) return null;
 
+  const isHi = isHindiLang(lang);
   const regions = doc?.pages?.[0]?.regions ?? [];
   const scale = imgSize && displayedWidth ? displayedWidth / imgSize.w : 1;
   const isPdf = (doc?.filename || "").toLowerCase().endsWith(".pdf");
@@ -130,9 +138,12 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
 
   async function readAloud() {
     if (!rawText) return;
-    if (speaking && audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
+    if (speaking) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      stopBrowserSpeech();
       setSpeaking(false);
       return;
     }
@@ -143,11 +154,17 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: rawText.slice(0, 1500),
-          language: lang,
-          translate_from: lang === "hi" ? "en" : undefined,
+          language: lang === "auto" ? "en-IN" : lang,
+          translate_from: isEnglishLang(lang) ? undefined : "en",
         }),
       });
-      if (!r.ok) throw new Error("TTS failed");
+      if (!r.ok) {
+        const started = speakWithBrowserFallback(rawText.slice(0, 1500), lang, () =>
+          setSpeaking(false)
+        );
+        if (!started) setSpeaking(false);
+        return;
+      }
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
@@ -162,7 +179,10 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
       };
       await audio.play();
     } catch {
-      setSpeaking(false);
+      const started = speakWithBrowserFallback(rawText.slice(0, 1500), lang, () =>
+        setSpeaking(false)
+      );
+      if (!started) setSpeaking(false);
     }
   }
 
@@ -180,7 +200,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white truncate">
-                {doc?.filename || (lang === "hi" ? "दस्तावेज़ लोड हो रहा है..." : "Loading document...")}
+                {doc?.filename || (isHi ? "दस्तावेज़ लोड हो रहा है..." : "Loading document...")}
               </h2>
               {doc?.document_type && (
                 <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
@@ -189,7 +209,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
               )}
               {doc?.needs_review && (
                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
-                  {lang === "hi" ? "डॉक्टर समीक्षा आवश्यक" : "Needs clinician review"}
+                  {isHi ? "डॉक्टर समीक्षा आवश्यक" : "Needs clinician review"}
                 </span>
               )}
             </div>
@@ -215,8 +235,8 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                 }
               >
                 {speaking
-                  ? (lang === "hi" ? "⏹ रोकें" : "⏹ Stop")
-                  : (lang === "hi" ? "🔊 सुनें" : "🔊 Read Aloud")}
+                  ? (isHi ? "⏹ रोकें" : "⏹ Stop")
+                  : (isHi ? "🔊 सुनें" : "🔊 Read Aloud")}
               </button>
             )}
             <button
@@ -243,7 +263,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                   : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200")
               }
             >
-              {lang === "hi" ? "सत्यापित विवरण व पाठ" : "Read Extracted & Verified Text"}
+              {isHi ? "सत्यापित विवरण व पाठ" : "Read Extracted & Verified Text"}
             </button>
             <button
               type="button"
@@ -255,7 +275,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                   : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200")
               }
             >
-              {lang === "hi" ? "मूल स्कैन व OCR बॉक्स" : "Original Scan + OCR Boxes"}
+              {isHi ? "मूल स्कैन व OCR बॉक्स" : "Original Scan + OCR Boxes"}
             </button>
           </div>
         )}
@@ -265,7 +285,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
           {loading && (
             <div className="py-12 flex items-center justify-center gap-2 text-sm text-slate-500">
               <span className="w-4 h-4 rounded-full border-2 border-slate-300 border-t-indigo-500 animate-spin" />
-              {lang === "hi" ? "रिपोर्ट खोली जा रही है..." : "Opening document..."}
+              {isHi ? "रिपोर्ट खोली जा रही है..." : "Opening document..."}
             </div>
           )}
 
@@ -282,7 +302,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                   {fields.medications && fields.medications.length > 0 && (
                     <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/20 p-4">
                       <div className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 mb-2">
-                        {lang === "hi" ? "दवाइयां (Medications)" : "Extracted Medications"}
+                        {isHi ? "दवाइयां (Medications)" : "Extracted Medications"}
                       </div>
                       <ul className="space-y-1.5 text-xs text-slate-800 dark:text-slate-200">
                         {fields.medications.map((m, i) => (
@@ -307,7 +327,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                       {fields.complaints && fields.complaints.length > 0 && (
                         <div>
                           <span className="font-semibold text-slate-700 dark:text-slate-300">
-                            {lang === "hi" ? "लक्षण: " : "Complaints: "}
+                            {isHi ? "लक्षण: " : "Complaints: "}
                           </span>
                           <span className="text-slate-600 dark:text-slate-400">
                             {fields.complaints.join(", ")}
@@ -317,7 +337,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                       {fields.diagnoses && fields.diagnoses.length > 0 && (
                         <div>
                           <span className="font-semibold text-slate-700 dark:text-slate-300">
-                            {lang === "hi" ? "निदान: " : "Diagnoses: "}
+                            {isHi ? "निदान: " : "Diagnoses: "}
                           </span>
                           <span className="text-slate-600 dark:text-slate-400">
                             {fields.diagnoses.join(", ")}
@@ -327,7 +347,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                       {fields.allergies && fields.allergies.length > 0 && (
                         <div>
                           <span className="font-semibold text-slate-700 dark:text-slate-300">
-                            {lang === "hi" ? "एलर्जी: " : "Allergies: "}
+                            {isHi ? "एलर्जी: " : "Allergies: "}
                           </span>
                           <span className="text-slate-600 dark:text-slate-400">
                             {fields.allergies.join(", ")}
@@ -342,7 +362,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
               {fields?.investigations && fields.investigations.length > 0 && (
                 <div className="rounded-2xl border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-4">
                   <div className="text-xs font-bold uppercase tracking-wider text-blue-800 dark:text-blue-300 mb-2">
-                    {lang === "hi" ? "जांच परिणाम (Investigations)" : "Lab Investigations"}
+                    {isHi ? "जांच परिणाम (Investigations)" : "Lab Investigations"}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                     {fields.investigations.map((inv, idx) => (
@@ -360,7 +380,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
               {doc.verified_text ? (
                 <div className="rounded-2xl border border-purple-200 dark:border-purple-900 bg-purple-50/50 dark:bg-purple-950/20 p-4">
                   <div className="text-xs font-semibold text-purple-900 dark:text-purple-300 mb-2">
-                    {lang === "hi" ? "MedGemma सत्यापित पाठ" : "AI-Verified Document Text (MedGemma)"}
+                    {isHi ? "MedGemma सत्यापित पाठ" : "AI-Verified Document Text (MedGemma)"}
                   </div>
                   <pre className="text-xs whitespace-pre-wrap font-mono text-slate-800 dark:text-slate-200 leading-relaxed">
                     {doc.verified_text}
@@ -371,11 +391,11 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
               {doc.pages?.map(p => (
                 <div key={p.page} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-4">
                   <div className="text-xs text-slate-500 mb-2">
-                    {lang === "hi" ? `पृष्ठ ${p.page} (PaddleOCR पाठ)` : `Page ${p.page} (PaddleOCR Raw Text)`}
+                    {isHi ? `पृष्ठ ${p.page} (PaddleOCR पाठ)` : `Page ${p.page} (PaddleOCR Raw Text)`}
                     {p.mean_confidence != null && ` · conf ${p.mean_confidence.toFixed(2)}`}
                   </div>
                   <pre className="text-xs whitespace-pre-wrap font-mono text-slate-700 dark:text-slate-300 leading-relaxed">
-                    {p.text || (lang === "hi" ? "कोई पाठ उपलब्ध नहीं" : "No OCR text recorded.")}
+                    {p.text || (isHi ? "कोई पाठ उपलब्ध नहीं" : "No OCR text recorded.")}
                   </pre>
                 </div>
               ))}
@@ -398,7 +418,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                       rel="noreferrer"
                       className="inline-block text-xs text-indigo-600 hover:underline"
                     >
-                      {lang === "hi" ? "नई टैब में PDF खोलें ↗" : "Open PDF in new tab ↗"}
+                      {isHi ? "नई टैब में PDF खोलें ↗" : "Open PDF in new tab ↗"}
                     </a>
                   </div>
                 ) : (
@@ -480,7 +500,7 @@ export default function DocumentReaderModal({ documentId, lang, onClose }: Props
                 )
               ) : (
                 <p className="text-sm text-slate-500">
-                  {lang === "hi" ? "मूल फ़ाइल उपलब्ध नहीं है।" : "Original file preview not available."}
+                  {isHi ? "मूल फ़ाइल उपलब्ध नहीं है।" : "Original file preview not available."}
                 </p>
               )}
             </div>

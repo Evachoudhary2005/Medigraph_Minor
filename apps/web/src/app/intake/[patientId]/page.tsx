@@ -3,8 +3,17 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import MicButton from "@/components/MicButton";
 import DocumentReaderModal, { DocumentDetail } from "@/components/DocumentReaderModal";
+import {
+  LANGUAGE_OPTIONS,
+  getLanguageLabel,
+  isEnglishLang,
+  isHindiLang,
+  normalizeLangCode,
+  speakWithBrowserFallback,
+  stopBrowserSpeech,
+} from "@/lib/languages";
 
-type Lang = "en" | "hi";
+type Lang = string;
 
 type ActiveOption = {
   value: any;
@@ -50,7 +59,7 @@ type ChatMessage = {
   docReview?: DocumentDetail;
 };
 
-const STARTER_PROMPTS: Record<Lang, string[]> = {
+const STARTER_PROMPTS: Record<"en" | "hi", string[]> = {
   en: [
     "I have had fever and headache for 3 days",
     "Cough and mild breathing trouble since yesterday",
@@ -66,7 +75,20 @@ const STARTER_PROMPTS: Record<Lang, string[]> = {
 export default function UnifiedChatIntakePage({ params }: { params: { patientId: string } }) {
   const patientId = params.patientId;
 
-  const [lang, setLang] = useState<Lang>("en");
+  const [selectedLang, setSelectedLang] = useState<Lang>("auto");
+  const [detectedLang, setDetectedLang] = useState<string | null>(null);
+  const [uiStrings, setUiStrings] = useState<Record<string, string>>({});
+  const uiCacheRef = useRef<Record<string, Record<string, string>>>({});
+
+  const activeLang = selectedLang === "auto" ? (detectedLang || "en-IN") : selectedLang;
+  const lang = activeLang;
+  const isHi = isHindiLang(activeLang);
+
+  function L(key: string, enFallback: string, hiFallback?: string): string {
+    if (isEnglishLang(activeLang)) return enFallback;
+    if (isHi && hiFallback) return hiFallback;
+    return uiStrings[key] || enFallback;
+  }
   const [session, setSession] = useState<Session | null>(null);
   const [mode, setMode] = useState<"brief" | "returning">("brief");
   const [loading, setLoading] = useState(true);
@@ -113,25 +135,57 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
   }, [messages, chatBusy, uploadingDoc]);
 
   useEffect(() => {
+    const target = activeLang;
+    if (!target || isEnglishLang(target) || isHindiLang(target)) {
+      setUiStrings({});
+      return;
+    }
+    if (uiCacheRef.current[target]) {
+      setUiStrings(uiCacheRef.current[target]);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/v1/intake-ui-strings?lang=" + encodeURIComponent(target))
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!cancelled && data?.strings) {
+          uiCacheRef.current[target] = data.strings;
+          setUiStrings(data.strings);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeLang]);
+
+  useEffect(() => {
     (async () => {
       try {
-        let chosen: Lang = "en";
+        let chosen: Lang = "auto";
         try {
           const stored = window.localStorage.getItem("mg-intake-lang");
-          if (stored === "hi" || stored === "en") chosen = stored;
+          if (stored) chosen = normalizeLangCode(stored);
         } catch {}
         try {
           const p = await fetch("/api/v1/patients/" + patientId).then(r => r.json());
-          if (p?.preferred_language === "hi" || p?.preferred_language === "en") {
-            chosen = p.preferred_language;
+          if (
+            p?.preferred_language &&
+            p.preferred_language !== "en" &&
+            chosen === "auto"
+          ) {
+            chosen = normalizeLangCode(p.preferred_language);
           }
         } catch {}
-        setLang(chosen);
+        setSelectedLang(chosen);
+        if (chosen !== "auto") {
+          setDetectedLang(chosen);
+        }
 
         const s: Session = await fetch("/api/v1/patients/" + patientId + "/intake-sessions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ language: chosen }),
+          body: JSON.stringify({ language: chosen === "auto" ? "en-IN" : chosen }),
         }).then(r => r.json());
         setSession(s);
 
@@ -159,6 +213,9 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
         setCompletedCount(initRes.completed_count ?? 0);
         setTotalCount(initRes.total_count ?? 0);
         setReadyToComplete(Boolean(initRes.ready_to_complete));
+        if (initRes.detected_language) {
+          setDetectedLang(normalizeLangCode(initRes.detected_language));
+        }
         if (initRes.reply) {
           setMessages([{ role: "assistant", content: initRes.reply }]);
         }
@@ -171,9 +228,15 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
     // eslint-disable-next-line
   }, [patientId]);
 
-  async function switchLang(next: Lang) {
-    if (next === lang) return;
-    setLang(next);
+  async function switchLang(nextRaw: Lang) {
+    const next = normalizeLangCode(nextRaw);
+    if (next === selectedLang) return;
+    setSelectedLang(next);
+    if (next === "auto") {
+      setDetectedLang(null);
+    } else {
+      setDetectedLang(next);
+    }
     try {
       window.localStorage.setItem("mg-intake-lang", next);
     } catch {}
@@ -194,12 +257,15 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
     } catch {}
   }
 
-  async function speakText(text: string, idx: number) {
+  async function speakText(text: string, idx: number, overrideLang?: string) {
+    const targetLang = normalizeLangCode(overrideLang || activeLang);
+    const speakLang = targetLang === "auto" ? "en-IN" : targetLang;
     try {
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
       }
+      stopBrowserSpeech();
       if (speakingIdx === idx) {
         setSpeakingIdx(null);
         return;
@@ -208,10 +274,11 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
       const r = await fetch("/api/v1/speech/speak", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, language: lang }),
+        body: JSON.stringify({ text, language: speakLang }),
       });
       if (!r.ok) {
-        setSpeakingIdx(null);
+        const started = speakWithBrowserFallback(text, speakLang, () => setSpeakingIdx(null));
+        if (!started) setSpeakingIdx(null);
         return;
       }
       const blob = await r.blob();
@@ -228,7 +295,8 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
       };
       await audio.play();
     } catch {
-      setSpeakingIdx(null);
+      const started = speakWithBrowserFallback(text, speakLang, () => setSpeakingIdx(null));
+      if (!started) setSpeakingIdx(null);
     }
   }
 
@@ -236,7 +304,8 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
     rawText: string,
     source: "chat" | "voice" = "chat",
     questionId?: string,
-    selectedValue?: any
+    selectedValue?: any,
+    sttLanguage?: string
   ) {
     const text = rawText.trim();
     if (!text || !session || chatBusy) return;
@@ -255,7 +324,8 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
           message: text,
           history: historySnapshot,
           mode,
-          language: lang,
+          language: selectedLang === "auto" ? "auto" : activeLang,
+          stt_language: sttLanguage ?? null,
           source,
           question_id: questionId ?? null,
           selected_value: selectedValue ?? null,
@@ -273,6 +343,14 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
       setTotalCount(res.total_count ?? 0);
       setReadyToComplete(Boolean(res.ready_to_complete));
 
+      const replyLang = normalizeLangCode(res.detected_language || res.language || activeLang);
+      if (replyLang && replyLang !== "auto") {
+        setDetectedLang(replyLang);
+        if (selectedLang !== "auto" && replyLang !== selectedLang && source === "voice") {
+          setSelectedLang("auto");
+        }
+      }
+
       const extractedKeys = Object.keys(res.extracted_answers ?? {});
       const assistantMsg: ChatMessage = {
         role: "assistant",
@@ -282,7 +360,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
       setMessages(prev => {
         const next = [...prev, assistantMsg];
         if (autoSpeak && res.reply) {
-          void speakText(res.reply, next.length - 1);
+          void speakText(res.reply, next.length - 1, replyLang);
         }
         return next;
       });
@@ -309,7 +387,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
       ...prev,
       {
         role: "user",
-        content: lang === "hi" ? `दस्तावेज़ अपलोड किया: ${file.name}` : `Uploaded document: ${file.name}`,
+        content: isHi ? `दस्तावेज़ अपलोड किया: ${file.name}` : `Uploaded document: ${file.name}`,
         attachment: { filename: file.name },
       },
     ]);
@@ -344,10 +422,10 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
 
       const medCount = detail?.verified?.fields?.medications?.length ?? 0;
       const reviewSummary = detail
-        ? lang === "hi"
+        ? isHi
           ? `मैंने "${file.name}" को PaddleOCR और MedGemma से जाँच लिया है (${medCount} दवाइयाँ मिलीं)। आप नीचे पूरा विवरण पढ़ सकते हैं या 'प्रवेश पूर्ण करें' चुन सकते हैं।`
           : `I reviewed "${file.name}" with PaddleOCR & MedGemma (${medCount} medication${medCount === 1 ? "" : "s"} identified). You can read the full report below or complete your intake.`
-        : lang === "hi"
+        : isHi
         ? `"${file.name}" प्राप्त हो गया है और डॉक्टर की समीक्षा के लिए जोड़ दिया गया है।`
         : `"${file.name}" was received and added for your physician's review.`;
 
@@ -410,7 +488,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
       <main className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
         <div className="flex items-center gap-3 text-slate-500 dark:text-slate-400 text-sm">
           <span className="w-4 h-4 rounded-full border-2 border-slate-300 border-t-indigo-500 animate-spin" />
-          {lang === "hi" ? "चैट प्रवेश लोड हो रहा है..." : "Starting Sarvam medical intake..."}
+          {isHi ? "चैट प्रवेश लोड हो रहा है..." : "Starting Sarvam medical intake..."}
         </div>
       </main>
     );
@@ -427,27 +505,27 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
               </div>
               <h1 className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
                 {pipelineStage === "done"
-                  ? (lang === "en" ? "Your report is ready" : "आपकी रिपोर्ट तैयार है")
+                  ? L("report_ready", "Your report is ready", "आपकी रिपोर्ट तैयार है")
                   : pipelineStage === "error"
-                  ? (lang === "en" ? "Something went wrong" : "कुछ गलत हो गया")
-                  : (lang === "en" ? "Preparing your report" : "रिपोर्ट तैयार हो रही है")}
+                  ? (isHi ? "कुछ गलत हो गया" : "Something went wrong")
+                  : L("preparing_report", "Preparing your report", "रिपोर्ट तैयार हो रही है")}
               </h1>
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                {lang === "en" ? "This may take up to a minute." : "इसमें एक मिनट तक लग सकता है।"}
+                {isHi ? "इसमें एक मिनट तक लग सकता है।" : "This may take up to a minute."}
               </p>
             </div>
 
             <ol className="mt-8 space-y-4">
               <StageRow
-                label={lang === "en" ? "Saving your intake responses" : "आपके उत्तर सहेजे जा रहे हैं"}
+                label={isHi ? "आपके उत्तर सहेजे जा रहे हैं" : "Saving your intake responses"}
                 state={stageState(pipelineStage, "saving")}
               />
               <StageRow
-                label={lang === "en" ? "Building your health timeline" : "स्वास्थ्य टाइमलाइन बनाया जा रहा है"}
+                label={isHi ? "स्वास्थ्य टाइमलाइन बनाया जा रहा है" : "Building your health timeline"}
                 state={stageState(pipelineStage, "timeline")}
               />
               <StageRow
-                label={lang === "en" ? "Generating clinical summary (MedGemma)" : "क्लिनिकल सारांश तैयार हो रहा है"}
+                label={isHi ? "क्लिनिकल सारांश तैयार हो रहा है" : "Generating clinical summary (MedGemma)"}
                 state={stageState(pipelineStage, "ai")}
               />
             </ol>
@@ -466,12 +544,12 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                   </div>
                   <div>
                     <div className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">
-                      {lang === "en" ? "Sent to your physician" : "चिकित्सक को भेजा गया"}
+                      {L("sent_to_physician", "Sent to your physician", "चिकित्सक को भेजा गया")}
                     </div>
                     <p className="text-xs text-emerald-800/80 dark:text-emerald-300/80 mt-0.5">
-                      {lang === "en"
-                        ? "Your doctor will review it before your visit."
-                        : "डॉक्टर परामर्श से पहले इसकी समीक्षा करेंगे।"}
+                      {isHi
+                        ? "डॉक्टर परामर्श से पहले इसकी समीक्षा करेंगे।"
+                        : "Your doctor will review it before your visit."}
                     </p>
                   </div>
                 </div>
@@ -485,13 +563,13 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                     href={`/patient/${patientId}`}
                     className="w-full text-center px-4 py-2.5 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
                   >
-                    {lang === "en" ? "Open My Patient Dashboard →" : "मेरा रोगी डैशबोर्ड खोलें →"}
+                    {L("open_dashboard", "Open My Patient Dashboard →", "मेरा रोगी डैशबोर्ड खोलें →")}
                   </Link>
                   <button
                     onClick={() => setCompleted(false)}
                     className="px-4 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                   >
-                    {lang === "en" ? "Back to intake chat" : "प्रवेश चैट पर लौटें"}
+                    {L("back_to_chat", "Back to intake chat", "प्रवेश चैट पर लौटें")}
                   </button>
                 </>
               )}
@@ -500,7 +578,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                   onClick={() => complete()}
                   className="px-4 py-2.5 rounded-lg text-sm font-medium bg-slate-900 dark:bg-white text-white dark:text-slate-900"
                 >
-                  {lang === "en" ? "Try again" : "पुनः प्रयास"}
+                  {isHi ? "पुनः प्रयास" : "Try again"}
                 </button>
               )}
             </div>
@@ -509,11 +587,11 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
           {pipelineStage === "done" && aiReport?.narrative && (
             <details open className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <summary className="cursor-pointer px-5 py-4 text-sm font-medium text-slate-700 dark:text-slate-200 select-none">
-                {lang === "en" ? "Your AI-generated clinical summary" : "आपका AI क्लिनिकल सारांश"}
+                {isHi ? "आपका AI क्लिनिकल सारांश" : "Your AI-generated clinical summary"}
               </summary>
               <div className="border-t border-slate-100 dark:border-slate-800 px-5 py-4">
                 <pre className="text-xs whitespace-pre-wrap font-mono text-slate-700 dark:text-slate-300 max-h-96 overflow-auto leading-relaxed">
-                  {lang === "hi" ? (aiReport.narrative_patient || aiReport.narrative) : aiReport.narrative}
+                  {!isEnglishLang(activeLang) ? (aiReport.narrative_patient || aiReport.narrative) : aiReport.narrative}
                 </pre>
               </div>
             </details>
@@ -532,27 +610,32 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
             <div className="min-w-0">
               <nav className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                 <Link href="/" className="hover:text-slate-900 dark:hover:text-white">
-                  {lang === "hi" ? "होम" : "Home"}
+                  {L("home", "Home", "होम")}
                 </Link>
                 <span className="opacity-50">/</span>
                 <span className="text-slate-900 dark:text-white font-medium">
-                  {lang === "hi" ? "चैट व वॉइस प्रवेश" : "Chat & Voice Intake"}
+                  {L("chat_voice_intake", "Chat & Voice Intake", "चैट व वॉइस प्रवेश")}
                 </span>
               </nav>
               <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                 <h1 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white">
-                  {lang === "hi" ? "सर्वम AI मेडिकल प्रवेश" : "Sarvam AI Medical Intake"}
+                  {L("title", "Sarvam AI Medical Intake", "सर्वम AI मेडिकल प्रवेश")}
                 </h1>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800">
                   sarvam-105b · saaras:v4 · bulbul:v3
                 </span>
+                {selectedLang === "auto" && detectedLang && (
+                  <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    🌐 {getLanguageLabel(detectedLang)}
+                  </span>
+                )}
               </div>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
               {lastSaved && (
                 <span className="hidden md:inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
-                  ✓ {lang === "hi" ? "सहेजा गया" : "Saved"} {lastSaved}
+                  ✓ {L("saved", "Saved", "सहेजा गया")} {lastSaved}
                 </span>
               )}
 
@@ -566,7 +649,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                     : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300")
                 }
               >
-                📂 {lang === "hi" ? "पुरानी रिपोर्ट्स" : "Prior Reports"} ({docs.length})
+                📂 {L("prior_reports", "Prior Reports", "पुरानी रिपोर्ट्स")} ({docs.length})
               </button>
 
               <button
@@ -579,26 +662,23 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                     : "border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400")
                 }
               >
-                {autoSpeak ? (lang === "hi" ? "🔊 आवाज़ चालू" : "🔊 Voice On") : (lang === "hi" ? "🔇 बंद" : "🔇 Off")}
+                {autoSpeak
+                  ? `🔊 ${L("voice_on", "Voice On", "आवाज़ चालू")}`
+                  : `🔇 ${L("voice_off", "Off", "बंद")}`}
               </button>
 
-              <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
-                {(["en", "hi"] as Lang[]).map(l => (
-                  <button
-                    key={l}
-                    type="button"
-                    onClick={() => switchLang(l)}
-                    className={
-                      "px-2.5 py-1 text-xs font-semibold rounded-md transition-colors " +
-                      (lang === l
-                        ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900"
-                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800")
-                    }
-                  >
-                    {l.toUpperCase()}
-                  </button>
+              <select
+                aria-label="Intake language"
+                value={selectedLang}
+                onChange={e => switchLang(e.target.value)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+              >
+                {LANGUAGE_OPTIONS.map(opt => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.code === "auto" ? "🌐 Auto (Any)" : opt.nativeName}
+                  </option>
                 ))}
-              </div>
+              </select>
 
               <button
                 type="button"
@@ -606,7 +686,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                 disabled={finishing}
                 className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm hover:opacity-95 disabled:opacity-50"
               >
-                {lang === "hi" ? "प्रवेश पूर्ण करें ✓" : "Complete Intake ✓"}
+                {L("complete_intake", "Complete Intake", "प्रवेश पूर्ण करें")} ✓
               </button>
             </div>
           </div>
@@ -632,19 +712,19 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
           <div className="max-w-4xl mx-auto px-4 sm:px-6 py-4">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                {lang === "hi" ? "पुरानी रिपोर्ट्स और अपलोड किए गए दस्तावेज़" : "Prior Reports & Uploaded Documents"}
+                {isHi ? "पुरानी रिपोर्ट्स और अपलोड किए गए दस्तावेज़" : "Prior Reports & Uploaded Documents"}
               </h2>
               <button
                 type="button"
                 onClick={() => docInputRef.current?.click()}
                 className="text-xs font-semibold px-3 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900"
               >
-                + {lang === "hi" ? "पर्चा / रिपोर्ट जोड़ें" : "Upload Report"}
+                + {isHi ? "पर्चा / रिपोर्ट जोड़ें" : "Upload Report"}
               </button>
             </div>
             {docs.length === 0 ? (
               <p className="text-xs text-slate-500">
-                {lang === "hi"
+                {isHi
                   ? "अभी कोई पुरानी रिपोर्ट अपलोड नहीं है। नीचे 📎 से पर्चा या रिपोर्ट अपलोड कर सकते हैं।"
                   : "No prior reports on file yet. You can attach a prescription or report anytime using 📎."}
               </p>
@@ -671,7 +751,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                       onClick={() => setReaderDocId(d.id)}
                       className="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50"
                     >
-                      📖 {lang === "hi" ? "पढ़ें" : "Read"}
+                      📖 {L("read", "Read", "पढ़ें")}
                     </button>
                   </div>
                 ))}
@@ -688,7 +768,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
           <div className="rounded-2xl border border-blue-200 dark:border-blue-900/70 bg-blue-50/60 dark:bg-blue-950/30 p-4 flex items-center justify-between gap-3 flex-wrap">
             <div className="text-xs text-blue-900 dark:text-blue-200">
               <span className="font-semibold">
-                {lang === "hi"
+                {isHi
                   ? `आपके खाते में ${docs.length} पुरानी रिपोर्ट उपलब्ध है`
                   : `${docs.length} prior report${docs.length > 1 ? "s" : ""} on file`}
               </span>
@@ -702,7 +782,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                 onClick={() => setReaderDocId(docs[0].id)}
                 className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50"
               >
-                📖 {lang === "hi" ? "रिपोर्ट पढ़ें" : "Read Latest"}
+                📖 {isHi ? "रिपोर्ट पढ़ें" : "Read Latest"}
               </button>
               {docs.length > 1 && (
                 <button
@@ -710,7 +790,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                   onClick={() => setShowReportsDrawer(true)}
                   className="text-xs font-medium text-blue-700 dark:text-blue-300 hover:underline"
                 >
-                  {lang === "hi" ? "सभी देखें" : "View all"}
+                  {isHi ? "सभी देखें" : "View all"}
                 </button>
               )}
             </div>
@@ -750,7 +830,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                     type="button"
                     onClick={() => speakText(m.content, i)}
                     className="shrink-0 text-xs px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:text-indigo-600"
-                    title={lang === "hi" ? "सुनें" : "Listen"}
+                    title={L("listen", "Listen", "सुनें")}
                   >
                     {speakingIdx === i ? "⏹" : "🔊"}
                   </button>
@@ -789,7 +869,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                       )}
                       {m.docReview.needs_review && (
                         <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                          {lang === "hi" ? "समीक्षा हेतु" : "Needs review"}
+                          {isHi ? "समीक्षा हेतु" : "Needs review"}
                         </span>
                       )}
                     </div>
@@ -799,7 +879,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                     m.docReview.verified.fields.medications.length > 0 && (
                       <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1 text-xs">
                         <div className="font-semibold text-slate-700 dark:text-slate-300">
-                          {lang === "hi" ? "पहचानी गई दवाइयां:" : "Identified Medications:"}
+                          {isHi ? "पहचानी गई दवाइयां:" : "Identified Medications:"}
                         </div>
                         {m.docReview.verified.fields.medications.map((med, mi) => (
                           <div key={mi} className="flex justify-between gap-2 text-slate-600 dark:text-slate-400">
@@ -818,14 +898,14 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                       onClick={() => setReaderDocId(m.docReview!.id)}
                       className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40"
                     >
-                      📖 {lang === "hi" ? "पूरी रिपोर्ट पढ़ें" : "Read Full Report"}
+                      📖 {isHi ? "पूरी रिपोर्ट पढ़ें" : "Read Full Report"}
                     </button>
                     <button
                       type="button"
                       onClick={complete}
                       className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
                     >
-                      ✓ {lang === "hi" ? "प्रवेश पूर्ण करें" : "Complete Intake"}
+                      ✓ {L("complete_intake", "Complete Intake", "प्रवेश पूर्ण करें")}
                     </button>
                   </div>
                 </div>
@@ -836,7 +916,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                 <div className="mt-2.5 max-w-xl">
                   {activeQuestion.type === "text" && messages.length <= 1 && (
                     <div className="flex flex-wrap gap-2">
-                      {STARTER_PROMPTS[lang].map((sample, si) => (
+                      {STARTER_PROMPTS[isHi ? "hi" : "en"].map((sample, si) => (
                         <button
                           key={si}
                           type="button"
@@ -912,9 +992,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                           }}
                           className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900"
                         >
-                          {lang === "hi"
-                            ? `चयन की पुष्टि करें (${multiSelected.length})`
-                            : `Confirm Selection (${multiSelected.length})`}
+                          {L("confirm_selection", "Confirm Selection", "चयन की पुष्टि करें")} ({multiSelected.length})
                         </button>
                       )}
                     </div>
@@ -931,7 +1009,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                     disabled={uploadingDoc || processingDoc}
                     className="px-4 py-2 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100"
                   >
-                    📎 {lang === "hi" ? "पर्चा / लैब रिपोर्ट अपलोड करें" : "Upload Prescription / Lab Report"}
+                    📎 {L("upload_report", "Upload Prescription / Lab Report", "पर्चा / लैब रिपोर्ट अपलोड करें")}
                   </button>
                   <button
                     type="button"
@@ -939,7 +1017,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
                     disabled={finishing}
                     className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm"
                   >
-                    ✓ {lang === "hi" ? "स्किप करें और रिपोर्ट बनाएं" : "Complete Intake & View Report"}
+                    ✓ {L("skip_and_complete", "Complete Intake & View Report", "स्किप करें और रिपोर्ट बनाएं")}
                   </button>
                 </div>
               )}
@@ -951,12 +1029,12 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
           <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span className="w-3.5 h-3.5 rounded-full border-2 border-slate-300 border-t-indigo-500 animate-spin" />
             {processingDoc
-              ? (lang === "hi"
+              ? (isHi
                   ? "PaddleOCR और MedGemma से पर्चे की समीक्षा हो रही है..."
                   : "Reviewing prescription with PaddleOCR & MedGemma...")
               : uploadingDoc
-              ? (lang === "hi" ? "दस्तावेज़ अपलोड हो रहा है..." : "Uploading document...")
-              : (lang === "hi" ? "सर्वम AI सोच रहा है..." : "Sarvam AI is updating your intake...")}
+              ? (isHi ? "दस्तावेज़ अपलोड हो रहा है..." : "Uploading document...")
+              : L("thinking", "Sarvam AI is updating your intake...", "सर्वम AI सोच रहा है...")}
           </div>
         )}
 
@@ -994,7 +1072,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
               type="button"
               onClick={() => docInputRef.current?.click()}
               disabled={uploadingDoc || processingDoc}
-              title={lang === "hi" ? "पर्चा या रिपोर्ट अपलोड करें" : "Attach prescription or report"}
+              title={isHi ? "पर्चा या रिपोर्ट अपलोड करें" : "Attach prescription or report"}
               className="shrink-0 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm disabled:opacity-50"
             >
               📎
@@ -1005,25 +1083,26 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
               value={chatInput}
               onChange={e => setChatInput(e.target.value)}
               disabled={chatBusy}
-              placeholder={
-                lang === "hi"
-                  ? "यहाँ लिखें या माइक से बोलें..."
-                  : "Type your answer or tap Mic to speak..."
-              }
+              placeholder={L(
+                "input_placeholder",
+                "Speak or type in any language...",
+                "यहाँ लिखें या माइक से बोलें..."
+              )}
               className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/10"
             />
 
             <MicButton
-              language={lang}
+              language={selectedLang}
+              autoDetect={selectedLang === "auto"}
               disabled={chatBusy}
-              onResult={(text: string) => {
-                if (text.trim()) sendIntakeChat(text, "voice");
+              onResult={(text: string, _conf: number, sttLang?: string) => {
+                if (text.trim()) sendIntakeChat(text, "voice", undefined, undefined, sttLang);
               }}
               labels={{
-                speak: lang === "hi" ? "बोलें" : "Speak",
-                stop: lang === "hi" ? "रोकें" : "Stop",
-                listening: lang === "hi" ? "सुन रहे" : "Listening",
-                error: lang === "hi" ? "माइक त्रुटि" : "Mic error",
+                speak: L("speak", "Speak", "बोलें"),
+                stop: L("stop", "Stop", "रोकें"),
+                listening: L("listening", "Listening", "सुन रहे"),
+                error: L("mic_error", "Mic error", "माइक त्रुटि"),
               }}
             />
 
@@ -1032,7 +1111,7 @@ export default function UnifiedChatIntakePage({ params }: { params: { patientId:
               disabled={chatBusy || !chatInput.trim()}
               className="shrink-0 px-4 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors disabled:opacity-50"
             >
-              {lang === "hi" ? "भेजें" : "Send"}
+              {L("send", "Send", "भेजें")}
             </button>
           </form>
         </div>
