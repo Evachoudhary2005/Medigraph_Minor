@@ -23,8 +23,7 @@ export default function Header() {
   if (
     pathname === "/login" ||
     pathname?.startsWith("/clinician") ||
-    pathname?.startsWith("/patient") ||
-    pathname?.startsWith("/clinic")
+    pathname?.startsWith("/patient")
   ) {
     return null;
   }
@@ -91,23 +90,11 @@ export default function Header() {
             </HeaderLink>
           )}
 
-          {/* Clinician: Only Doctor Cockpit */}
-          {user?.role === "clinician" && (
+          {/* Doctor / Clinical: single unified dashboard for clinician + admin */}
+          {(user?.role === "clinician" || user?.role === "admin") && (
             <HeaderLink href="/clinician" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
-              🩺 Doctor Cockpit
+              🩺 Doctor / Clinical Dashboard
             </HeaderLink>
-          )}
-
-          {/* Admin: Only Clinic Hub & Users */}
-          {user?.role === "admin" && (
-            <>
-              <HeaderLink href="/clinic" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
-                🏥 Clinic Hub
-              </HeaderLink>
-              <HeaderLink href="/admin/users" pathname={pathname} scrolled={scrolled} isLanding={isLanding}>
-                ⚙️ User Admin
-              </HeaderLink>
-            </>
           )}
 
           {/* Not signed in */}

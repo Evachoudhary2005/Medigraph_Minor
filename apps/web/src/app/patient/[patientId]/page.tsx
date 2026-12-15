@@ -346,7 +346,7 @@ export default function PatientPortalDashboard({
       return;
     }
     if (user.role === "admin") {
-      router.replace("/clinic");
+      router.replace("/clinician");
       return;
     }
     if (user.role === "patient" && user.patient_id && activePatientId !== user.patient_id) {

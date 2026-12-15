@@ -119,3 +119,13 @@ export function logout() {
   clearAuth();
   window.location.href = "/login";
 }
+
+// Single entry point for post-login routing: only two dashboards exist.
+export function getDashboardRoute(user: AuthUser | null): string {
+  if (!user) return "/login";
+  if (user.role === "patient") {
+    return user.patient_id ? `/patient/${user.patient_id}` : "/patient";
+  }
+  // clinician + admin both use the unified Doctor / Clinical Dashboard
+  return "/clinician";
+}

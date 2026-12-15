@@ -2,9 +2,9 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { login, getUser } from "@/lib/auth";
+import { login, getUser, getDashboardRoute } from "@/lib/auth";
 
-type PortalRole = "doctor" | "patient" | "clinic";
+type PortalRole = "doctor" | "patient";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -22,12 +22,9 @@ export default function LoginPage() {
     if (role === "doctor") {
       setUsername("doctor");
       setPassword("doctor");
-    } else if (role === "patient") {
+    } else {
       setUsername("SYN-069");
       setPassword("SYN-069");
-    } else if (role === "clinic") {
-      setUsername("clinic");
-      setPassword("clinic");
     }
   }
 
@@ -39,15 +36,10 @@ export default function LoginPage() {
     const res = await login(username.trim(), password.trim());
     if (res.ok) {
       const user = getUser();
-      if (user?.role === "patient") {
-        const targetPid = user.patient_id || (user.id && user.id.length > 20 ? user.id : username.trim());
-        router.push(`/patient/${targetPid}`);
-      } else if (user?.role === "clinician") {
-        router.push("/clinician");
-      } else if (user?.role === "admin") {
-        router.push("/clinic");
+      if (user?.role === "patient" && !user.patient_id) {
+        router.push(`/patient/${username.trim()}`);
       } else {
-        router.push("/");
+        router.push(getDashboardRoute(user));
       }
     } else {
       setErr(
@@ -62,7 +54,7 @@ export default function LoginPage() {
   return (
     <main className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col justify-center items-center p-4 sm:p-6 text-slate-900 dark:text-slate-100">
       <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xl p-6 sm:p-8 space-y-6">
-        
+
         {/* Header Branding */}
         <div className="text-center space-y-2">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 via-indigo-600 to-purple-600 text-white flex items-center justify-center font-bold text-xl mx-auto shadow-md shadow-blue-500/25">
@@ -72,12 +64,12 @@ export default function LoginPage() {
             MediGraph Portal Access
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Select your portal below. Each dashboard is completely isolated by role.
+            Select your dashboard below: Patient or Doctor / Clinical.
           </p>
         </div>
 
-        {/* 3 Role Selection Tabs */}
-        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
+        {/* 2 Role Selection Tabs */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-semibold">
           <button
             type="button"
             onClick={() => handleTabChange("doctor")}
@@ -88,7 +80,7 @@ export default function LoginPage() {
             }`}
           >
             <span className="text-base">🩺</span>
-            <span>Doctor</span>
+            <span>Doctor / Clinical</span>
           </button>
 
           <button
@@ -103,19 +95,6 @@ export default function LoginPage() {
             <span className="text-base">👤</span>
             <span>Patient</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => handleTabChange("clinic")}
-            className={`py-2 px-1 rounded-xl transition-all flex flex-col items-center gap-1 ${
-              selectedRole === "clinic"
-                ? "bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm font-bold"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            }`}
-          >
-            <span className="text-base">🏥</span>
-            <span>Clinic Hub</span>
-          </button>
         </div>
 
         {/* Role Description Card */}
@@ -124,11 +103,12 @@ export default function LoginPage() {
             <div className="space-y-1">
               <div className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                 <span>🩺</span>
-                <span>Doctor Cockpit Access</span>
+                <span>Doctor / Clinical Dashboard</span>
               </div>
               <p className="text-slate-500 dark:text-slate-400 text-[11px] leading-relaxed">
-                Default Doctor username: <strong className="text-slate-700 dark:text-slate-300">doctor</strong> (Password: <strong className="text-slate-700 dark:text-slate-300">doctor</strong>).
-                Doctor accounts exclusively access clinical records and decision support.
+                Doctor login: <strong className="text-slate-700 dark:text-slate-300">doctor</strong> (Password: <strong className="text-slate-700 dark:text-slate-300">doctor</strong>).
+                Clinic staff login: <strong className="text-slate-700 dark:text-slate-300">clinic</strong> (Password: <strong className="text-slate-700 dark:text-slate-300">clinic</strong>).
+                Both open the unified clinical dashboard.
               </p>
             </div>
           )}
@@ -137,24 +117,11 @@ export default function LoginPage() {
             <div className="space-y-1">
               <div className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                 <span>👤</span>
-                <span>Patient Health Portal</span>
+                <span>Patient Dashboard</span>
               </div>
               <p className="text-slate-500 dark:text-slate-400 text-[11px] leading-relaxed">
                 Your Patient ID is your password: e.g. ID: <strong className="text-slate-700 dark:text-slate-300 font-mono">SYN-069</strong> (Password: <strong className="text-slate-700 dark:text-slate-300 font-mono">SYN-069</strong>).
                 Patients can only view their own care plan, prescriptions, and lab tests.
-              </p>
-            </div>
-          )}
-
-          {selectedRole === "clinic" && (
-            <div className="space-y-1">
-              <div className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                <span>🏥</span>
-                <span>Clinic Operations Hub</span>
-              </div>
-              <p className="text-slate-500 dark:text-slate-400 text-[11px] leading-relaxed">
-                Default Staff login: <strong className="text-slate-700 dark:text-slate-300">clinic</strong> (Password: <strong className="text-slate-700 dark:text-slate-300">clinic</strong>).
-                Access hospital-wide OPD queues, document ingestion, and compliance audit logs.
               </p>
             </div>
           )}
@@ -171,7 +138,7 @@ export default function LoginPage() {
               required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder={selectedRole === "patient" ? "e.g. SYN-069" : "e.g. doctor"}
+              placeholder={selectedRole === "patient" ? "e.g. SYN-069" : "e.g. doctor or clinic"}
               className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
             />
           </div>
@@ -214,11 +181,9 @@ export default function LoginPage() {
                 Signing in...
               </span>
             ) : selectedRole === "doctor" ? (
-              "Sign In to Doctor Cockpit →"
-            ) : selectedRole === "patient" ? (
-              "Access My Health Portal →"
+              "Sign In to Doctor / Clinical Dashboard →"
             ) : (
-              "Enter Clinic Operations Hub →"
+              "Access My Health Dashboard →"
             )}
           </button>
         </form>
@@ -228,7 +193,7 @@ export default function LoginPage() {
           <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block">
             Quick One-Click Sign In:
           </span>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -238,7 +203,7 @@ export default function LoginPage() {
               }}
               className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 border border-slate-200 dark:border-slate-700 text-left transition-colors"
             >
-              <div className="text-[10px] font-bold text-blue-600 dark:text-blue-400">Doctor</div>
+              <div className="text-[10px] font-bold text-blue-600 dark:text-blue-400">Doctor / Clinical</div>
               <div className="text-[9px] font-mono text-slate-500">doctor/doctor</div>
             </button>
 
@@ -253,19 +218,6 @@ export default function LoginPage() {
             >
               <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">Patient 069</div>
               <div className="text-[9px] font-mono text-slate-500">syn-069/syn-069</div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                handleTabChange("clinic");
-                setUsername("clinic");
-                setPassword("clinic");
-              }}
-              className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 border border-slate-200 dark:border-slate-700 text-left transition-colors"
-            >
-              <div className="text-[10px] font-bold text-purple-600 dark:text-purple-400">Clinic Hub</div>
-              <div className="text-[9px] font-mono text-slate-500">clinic/clinic</div>
             </button>
           </div>
         </div>

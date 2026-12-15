@@ -134,8 +134,6 @@ export default function ClinicianPatient360Page({
   const routeParams = useParams();
   const initialPatientId = ((routeParams?.patientId as string) || params?.patientId || "SYN-0001").trim();
   const [activePatientId, setActivePatientId] = useState(initialPatientId);
-  const [viewMode, setViewMode] = useState<"chart" | "directory">("chart");
-  const [directorySearch, setDirectorySearch] = useState("");
 
   const [patient, setPatient] = useState<Patient | null>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
@@ -431,66 +429,9 @@ export default function ClinicianPatient360Page({
         generatingAi={generatingAi}
         onSwitchPatient={(targetId) => {
           setActivePatientId(targetId);
-          setViewMode("chart");
         }}
-        onToggleDirectory={() => setViewMode(viewMode === "chart" ? "directory" : "chart")}
-        viewMode={viewMode}
       />
 
-      {viewMode === "directory" ? (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm">
-            <div className="flex items-center justify-between gap-4 flex-wrap pb-4 border-b border-slate-100 dark:border-slate-800">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">Registered Patients OPD Queue</h2>
-                <p className="text-xs text-slate-500">Select any patient below to load their clinical chart immediately</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={directorySearch}
-                  onChange={(e) => setDirectorySearch(e.target.value)}
-                  placeholder="Filter by ID (e.g. SYN-0001)..."
-                  className="px-3.5 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 w-64"
-                />
-                <button
-                  type="button"
-                  onClick={() => setViewMode("chart")}
-                  className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors"
-                >
-                  Return to Active Chart
-                </button>
-              </div>
-            </div>
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-              {knownPatients
-                .filter((kp) => !directorySearch || kp.synthetic_id.toLowerCase().includes(directorySearch.toLowerCase()) || kp.id.toLowerCase().includes(directorySearch.toLowerCase()))
-                .map((kp) => (
-                  <button
-                    key={kp.id}
-                    onClick={() => {
-                      setActivePatientId(kp.synthetic_id || kp.id);
-                      setViewMode("chart");
-                    }}
-                    className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 hover:border-blue-500 hover:bg-blue-50/50 dark:hover:bg-blue-950/30 text-left transition-all group shadow-sm flex items-center justify-between"
-                  >
-                    <div>
-                      <span className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 block">
-                        {kp.synthetic_id}
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        ID: {kp.id.slice(0, 8)}...
-                      </span>
-                    </div>
-                    <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 group-hover:translate-x-0.5 transition-transform">
-                      Open Chart →
-                    </span>
-                  </button>
-                ))}
-            </div>
-          </div>
-        </div>
-      ) : (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-6 space-y-6">
         {/* Critical Alerts Banner */}
         {urgentAlerts.length > 0 && (
@@ -818,7 +759,6 @@ export default function ClinicianPatient360Page({
           </div>
         </div>
       </div>
-      )}
 
       <PrescriptionModal
         patientId={patient?.id || activePatientId}

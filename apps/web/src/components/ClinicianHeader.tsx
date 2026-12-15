@@ -70,7 +70,7 @@ export default function ClinicianHeader({
   const [localGenerating, setLocalGenerating] = useState(false);
   const [aiStatusMsg, setAiStatusMsg] = useState<string | null>(null);
 
-  // RBAC Access Control Guard for Doctor Cockpit
+  // RBAC Access Control Guard for Doctor / Clinical Dashboard
   useEffect(() => {
     const user = getUser();
     if (!user) {
@@ -79,10 +79,6 @@ export default function ClinicianHeader({
     }
     if (user.role === "patient") {
       router.replace(user.patient_id ? `/patient/${user.patient_id}` : "/patient");
-      return;
-    }
-    if (user.role === "admin") {
-      router.replace("/clinic");
       return;
     }
   }, [router]);
